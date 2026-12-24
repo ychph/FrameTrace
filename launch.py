@@ -22,6 +22,7 @@ def main() -> None:
     parser.add_argument("--include-binary", action="store_true", help="明文扫描时额外提取未压缩二进制文件中的可读文本")
     parser.add_argument("--out-dir", default="output/cli_run", help="输出目录（保存离线 HTML 报告、JSON 摘要与证据截图）")
     parser.add_argument("--web", action="store_true", help="启动本地浏览器版光学检片台")
+    parser.add_argument("--lang", choices=["zh", "en"], default=None, help="桌面界面语言（zh / en，默认记住上次选择）")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"], help="计算设备路径（auto / cuda / cpu）")
     parser.add_argument("--interval", type=float, default=1.5, help="抽帧间隔（秒，默认 1.5）")
     parser.add_argument("--no-ocr", action="store_true", help="关闭 OCR（仅跑视觉分布与 UI 骨架通道）")
@@ -96,7 +97,7 @@ def main() -> None:
     # Default: launch native PyQt5 desktop software
     from frametrace.desktop_app import launch_desktop_app
 
-    raise SystemExit(launch_desktop_app())
+    raise SystemExit(launch_desktop_app(lang=args.lang))
 
 
 if __name__ == "__main__":

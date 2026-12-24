@@ -82,8 +82,8 @@ Default thresholds are intentionally set slightly permissive to make surfacing c
 ```powershell
 pip install -r requirements.txt
 
-# Launch native PyQt5 desktop app (or double-click FrameTrace.cmd on Windows)
-python launch.py
+# Launch native PyQt5 desktop app (or double-click FrameTrace.cmd / FrameTrace-EN.cmd on Windows)
+python launch.py --lang en
 
 # Headless CLI mode
 python launch.py --cli media_a.mp4 media_b.mp4 --out-dir ./output/demo --device auto

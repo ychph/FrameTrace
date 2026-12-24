@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
 
 from ..lang_detect import LANG_LABELS, detect_language
 from ..library_db import FingerprintLibrary, SearchThresholds, export_library_search_report
+from .i18n import tr
 from .widgets import DropPathEdit, MEDIA_FILTER, data_uri_to_pixmap, render_qt_highlight_html
 
 
@@ -63,10 +64,11 @@ class _LibraryWorker(QThread):
 class _ManageLibraryDialog(QDialog):
     """Simple manager to inspect or delete indexed sources in the local SQLite library."""
 
-    def __init__(self, library: FingerprintLibrary, parent: QWidget | None = None) -> None:
+    def __init__(self, library: FingerprintLibrary, parent: QWidget | None = None, lang: str = "zh") -> None:
         super().__init__(parent)
         self.library = library
-        self.setWindowTitle("本地指纹库管理")
+        self._lang = lang
+        self.setWindowTitle(tr("lib_manage_title", lang))
         self.resize(700, 420)
         layout = QVBoxLayout(self)
 
@@ -74,9 +76,9 @@ class _ManageLibraryDialog(QDialog):
         layout.addWidget(self.list_widget, 1)
 
         btn_row = QHBoxLayout()
-        btn_del = QPushButton("删除选中作品")
+        btn_del = QPushButton(tr("lib_manage_del", lang))
         btn_del.clicked.connect(self._delete_selected)
-        btn_close = QPushButton("关闭")
+        btn_close = QPushButton(tr("lib_manage_close", lang))
         btn_close.clicked.connect(self.close)
         btn_row.addWidget(btn_del)
         btn_row.addStretch(1)
@@ -88,10 +90,16 @@ class _ManageLibraryDialog(QDialog):
     def _reload(self) -> None:
         self.list_widget.clear()
         for src in self.library.list_sources():
-            label = (
-                f"#{src['id']} [{src['language']}] {src['game_name']} — "
-                f"{src['file_name']} ({src['frame_count']} 帧 / {src['num_count']} 数值组 / {src['text_count']} 文案)"
-            )
+            if self._lang == "en":
+                label = (
+                    f"#{src['id']} [{src['language']}] {src['game_name']} — "
+                    f"{src['file_name']} ({src['frame_count']} frames / {src['num_count']} num sets / {src['text_count']} texts)"
+                )
+            else:
+                label = (
+                    f"#{src['id']} [{src['language']}] {src['game_name']} — "
+                    f"{src['file_name']} ({src['frame_count']} 帧 / {src['num_count']} 数值组 / {src['text_count']} 文案)"
+                )
             item = QListWidgetItem(label)
             item.setData(Qt.UserRole, src["id"])
             self.list_widget.addItem(item)
@@ -107,15 +115,16 @@ class _ManageLibraryDialog(QDialog):
 class LibrarySearchTab(QWidget):
     """Tab 2: Ingest media into local SQLite library & run 1-to-N suspect matching."""
 
-    def __init__(self, default_out_dir: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, default_out_dir: Path, parent: QWidget | None = None, lang: str = "zh") -> None:
         super().__init__(parent)
+        self._lang = lang
         self.library = FingerprintLibrary()
         self._default_out_dir = default_out_dir
         self._worker: _LibraryWorker | None = None
         self._last_result: dict[str, Any] | None = None
         self._flat_entries: list[dict[str, Any]] = []
         self._build_ui()
-        self._refresh_lib_badge()
+        self.apply_language(lang)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -129,85 +138,90 @@ class LibrarySearchTab(QWidget):
         p_lay.setSpacing(8)
 
         r1 = QHBoxLayout()
-        r1.addWidget(QLabel("视频或图片"))
-        self.edit_media = DropPathEdit("拖入或选择要入库 / 要检索的视频或图片")
-        btn_pick = QPushButton("选择文件...")
-        btn_pick.clicked.connect(self._pick_media)
+        self.lbl_media = QLabel()
+        self.edit_media = DropPathEdit()
+        self.btn_pick = QPushButton()
+        self.btn_pick.clicked.connect(self._pick_media)
+        r1.addWidget(self.lbl_media)
         r1.addWidget(self.edit_media, 1)
-        r1.addWidget(btn_pick)
+        r1.addWidget(self.btn_pick)
         p_lay.addLayout(r1)
 
         r2 = QHBoxLayout()
-        r2.addWidget(QLabel("游戏名称（手动输入）"))
+        self.lbl_game_name = QLabel()
         self.edit_game_name = QLineEdit()
-        self.edit_game_name.setPlaceholderText("输入游戏名（如：原神 / ブルアカ / Hollow Knight），同名+高相似将判定为同一游戏")
         self.edit_game_name.textChanged.connect(self._on_name_changed)
+        r2.addWidget(self.lbl_game_name)
         r2.addWidget(self.edit_game_name, 1)
 
-        r2.addWidget(QLabel("语言区分"))
+        self.lbl_lang = QLabel()
         self.combo_lang = QComboBox()
         for label, code in [
-            ("自动识别 (auto)", "auto"),
+            ("Auto (auto)", "auto"),
             ("中文 (zh)", "zh"),
-            ("日文 (ja)", "ja"),
-            ("英文 (en)", "en"),
-            ("混合 (mixed)", "mixed"),
+            ("日本語 (ja)", "ja"),
+            ("English (en)", "en"),
+            ("Mixed (mixed)", "mixed"),
         ]:
             self.combo_lang.addItem(label, code)
+        r2.addWidget(self.lbl_lang)
         r2.addWidget(self.combo_lang)
 
-        self.lbl_lang_hint = QLabel("名称语言：未输入")
+        self.lbl_lang_hint = QLabel()
         self.lbl_lang_hint.setStyleSheet("color: #9BA1AE; font-family: Consolas, monospace; font-size: 12px;")
         r2.addWidget(self.lbl_lang_hint)
         p_lay.addLayout(r2)
 
         r3 = QHBoxLayout()
-        r3.addWidget(QLabel("单帧相似度阈值"))
+        self.lbl_sim_th = QLabel()
         self.spin_sim = QDoubleSpinBox()
         self.spin_sim.setRange(0.35, 0.95)
         self.spin_sim.setSingleStep(0.02)
         self.spin_sim.setValue(0.62)
+        r3.addWidget(self.lbl_sim_th)
         r3.addWidget(self.spin_sim)
 
-        r3.addWidget(QLabel("嫌疑聚合命中数 ≥"))
+        self.lbl_hits_th = QLabel()
         self.spin_hits = QSpinBox()
         self.spin_hits.setRange(1, 50)
         self.spin_hits.setValue(2)
+        r3.addWidget(self.lbl_hits_th)
         r3.addWidget(self.spin_hits)
 
-        r3.addWidget(QLabel("同游戏判定阈值"))
+        self.lbl_same_th = QLabel()
         self.spin_same = QDoubleSpinBox()
         self.spin_same.setRange(0.45, 0.98)
         self.spin_same.setSingleStep(0.02)
         self.spin_same.setValue(0.72)
+        r3.addWidget(self.lbl_same_th)
         r3.addWidget(self.spin_same)
 
-        self.chk_crop = QCheckBox("自动脱壳（裁切游戏窗口）")
+        self.chk_crop = QCheckBox()
         self.chk_crop.setChecked(True)
         r3.addWidget(self.chk_crop)
 
-        self.chk_ocr = QCheckBox("启用 OCR")
+        self.chk_ocr = QCheckBox()
         self.chk_ocr.setChecked(True)
         r3.addWidget(self.chk_ocr)
         r3.addStretch(1)
         p_lay.addLayout(r3)
 
         r4 = QHBoxLayout()
-        self.lbl_lib_stat = QLabel("本地库：0 个来源")
+        self.lbl_lib_stat = QLabel()
         self.lbl_lib_stat.setStyleSheet("color: #9BA1AE; font-family: Consolas, monospace; font-size: 12px;")
         r4.addWidget(self.lbl_lib_stat)
 
-        btn_manage = QPushButton("管理本地库...")
-        btn_manage.clicked.connect(self._open_manager)
-        r4.addWidget(btn_manage)
+        self.btn_manage = QPushButton()
+        self.btn_manage.clicked.connect(self._open_manager)
+        r4.addWidget(self.btn_manage)
         r4.addStretch(1)
 
-        self.btn_export = QPushButton("导出嫌疑报告...")
+        self.btn_export = QPushButton()
         self.btn_export.setEnabled(False)
         self.btn_export.clicked.connect(self._export_report)
-        self.btn_ingest = QPushButton("录入本地库")
+        self.btn_ingest = QPushButton()
         self.btn_ingest.clicked.connect(self._start_ingest)
-        self.btn_search = QPushButton("在本地库中匹配搜索")
+        self.btn_search = QPushButton()
         self.btn_search.setObjectName("PrimaryBtn")
         self.btn_search.clicked.connect(self._start_search)
         r4.addWidget(self.btn_export)
@@ -218,7 +232,7 @@ class LibrarySearchTab(QWidget):
         r5 = QHBoxLayout()
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
-        self.lbl_status = QLabel("就绪：先将已知游戏录入本地库，再用新素材匹配搜索并生成嫌疑报告")
+        self.lbl_status = QLabel()
         self.lbl_status.setStyleSheet("color: #9BA1AE; font-size: 12px;")
         r5.addWidget(self.progress_bar, 1)
         r5.addWidget(self.lbl_status)
@@ -231,7 +245,7 @@ class LibrarySearchTab(QWidget):
         left_w = QWidget()
         left_l = QVBoxLayout(left_w)
         left_l.setContentsMargins(0, 0, 6, 0)
-        self.lbl_res_title = QLabel("匹配来源与嫌疑报告（运行搜索后显示）")
+        self.lbl_res_title = QLabel()
         self.lbl_res_title.setStyleSheet("font-weight: 600;")
         left_l.addWidget(self.lbl_res_title)
         self.list_sources = QListWidget()
@@ -241,7 +255,7 @@ class LibrarySearchTab(QWidget):
         right_w = QWidget()
         right_l = QVBoxLayout(right_w)
         right_l.setContentsMargins(6, 0, 0, 0)
-        self.preview_label = QLabel("选中左侧来源后显示最高相似帧并排预览")
+        self.preview_label = QLabel()
         self.preview_label.setAlignment(Qt.AlignCenter)
         self.preview_label.setMinimumHeight(210)
         self.preview_label.setStyleSheet("background-color: #14161A; border: 1px solid #383C45;")
@@ -257,22 +271,50 @@ class LibrarySearchTab(QWidget):
         splitter.setSizes([440, 740])
         layout.addWidget(splitter, 1)
 
+    def apply_language(self, lang: str) -> None:
+        self._lang = lang
+        self.lbl_media.setText(tr("lib_media", lang))
+        self.edit_media.setPlaceholderText(tr("lib_ph_media", lang))
+        self.btn_pick.setText(tr("btn_pick_file", lang))
+        self.lbl_game_name.setText(tr("lib_game_name", lang))
+        self.edit_game_name.setPlaceholderText(tr("lib_ph_game_name", lang))
+        self.lbl_lang.setText(tr("lib_lang", lang))
+        self._on_name_changed(self.edit_game_name.text())
+        self.lbl_sim_th.setText(tr("lib_sim_th", lang))
+        self.lbl_hits_th.setText(tr("lib_hits_th", lang))
+        self.lbl_same_th.setText(tr("lib_same_th", lang))
+        self.chk_crop.setText(tr("chk_crop", lang))
+        self.chk_ocr.setText(tr("chk_ocr_short", lang))
+        self.btn_manage.setText(tr("lib_btn_manage", lang))
+        self.btn_export.setText(tr("lib_btn_export", lang))
+        self.btn_ingest.setText(tr("lib_btn_ingest", lang))
+        self.btn_search.setText(tr("lib_btn_search", lang))
+        if not self._last_result:
+            self.lbl_status.setText(tr("lib_status_ready", lang))
+            self.lbl_res_title.setText(tr("lib_res_init", lang))
+            self.preview_label.setText(tr("lib_preview_init", lang))
+        self._refresh_lib_badge()
+
     def _pick_media(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "选择视频或图片", "", MEDIA_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, tr("btn_pick_file", self._lang), "", MEDIA_FILTER)
         if path:
             self.edit_media.setText(path)
 
     def _on_name_changed(self, text: str) -> None:
-        lang = detect_language(text)
-        self.lbl_lang_hint.setText(f"名称识别：{LANG_LABELS.get(lang, lang)}")
+        if not text.strip():
+            self.lbl_lang_hint.setText(tr("lib_lang_empty", self._lang))
+            return
+        lang_code = detect_language(text)
+        label = lang_code if self._lang == "en" else LANG_LABELS.get(lang_code, lang_code)
+        self.lbl_lang_hint.setText(tr("lib_lang_detected", self._lang, lang=label))
 
     def _refresh_lib_badge(self) -> None:
         srcs = self.library.list_sources()
         total_frames = sum(int(s["frame_count"]) for s in srcs)
-        self.lbl_lib_stat.setText(f"本地库：{len(srcs)} 个来源 / {total_frames} 帧")
+        self.lbl_lib_stat.setText(tr("lib_stat", self._lang, sources=len(srcs), frames=total_frames))
 
     def _open_manager(self) -> None:
-        dlg = _ManageLibraryDialog(self.library, self)
+        dlg = _ManageLibraryDialog(self.library, self, lang=self._lang)
         dlg.exec_()
         self._refresh_lib_badge()
 
@@ -284,10 +326,10 @@ class LibrarySearchTab(QWidget):
         path = self.edit_media.text().strip()
         name = self.edit_game_name.text().strip()
         if not path:
-            QMessageBox.information(self, "提示", "请先选择要录入的视频或图片。")
+            QMessageBox.information(self, tr("msg_tip", self._lang), tr("lib_pick_ingest_media", self._lang))
             return
         if not name:
-            QMessageBox.information(self, "提示", "请手动输入该素材对应的游戏名称，便于后续同名去重与归档。")
+            QMessageBox.information(self, tr("msg_tip", self._lang), tr("lib_pick_ingest_name", self._lang))
             return
 
         self._set_busy(True)
@@ -311,7 +353,7 @@ class LibrarySearchTab(QWidget):
     def _start_search(self) -> None:
         path = self.edit_media.text().strip()
         if not path:
-            QMessageBox.information(self, "提示", "请先选择要检索的视频或图片。")
+            QMessageBox.information(self, tr("msg_tip", self._lang), tr("lib_pick_search_media", self._lang))
             return
 
         self._set_busy(True)
@@ -344,46 +386,68 @@ class LibrarySearchTab(QWidget):
 
     def _on_failed(self, err: str) -> None:
         self._set_busy(False)
-        self.lbl_status.setText(f"失败：{err}")
-        QMessageBox.critical(self, "操作失败", err)
+        self.lbl_status.setText(f"Error: {err}" if self._lang == "en" else f"失败：{err}")
+        QMessageBox.critical(self, tr("msg_failed_title", self._lang), err)
 
     def _on_done(self, mode: str, res: dict[str, Any]) -> None:
         self._set_busy(False)
         if mode == "ingest":
             self._refresh_lib_badge()
-            crop_note = f"已自动脱壳裁切 {res['cropped_viewport']}" if res.get("cropped_viewport") else "全屏画面未裁切"
-            QMessageBox.information(
-                self,
-                "入库完成",
-                f"已录入：{res['game_name']}（语言：{res['language']}）\n"
-                f"提取帧数：{res['frame_count']} | 数值组：{res['numeric_sets_count']} | 文案：{res['text_entries_count']}\n"
-                f"窗口处理：{crop_note}",
-            )
+            if self._lang == "en":
+                body = (
+                    f"Indexed: {res['game_name']} (lang: {res['language']})\n"
+                    f"Frames: {res['frame_count']} | Numeric sets: {res['numeric_sets_count']} | Texts: {res['text_entries_count']}"
+                )
+            else:
+                crop_note = f"已自动脱壳裁切 {res['cropped_viewport']}" if res.get("cropped_viewport") else "全屏画面未裁切"
+                body = (
+                    f"已录入：{res['game_name']}（语言：{res['language']}）\n"
+                    f"提取帧数：{res['frame_count']} | 数值组：{res['numeric_sets_count']} | 文案：{res['text_entries_count']}\n"
+                    f"窗口处理：{crop_note}"
+                )
+            QMessageBox.information(self, tr("lib_ingest_done_title", self._lang), body)
             return
 
         self._last_result = res
         self.btn_export.setEnabled(True)
         self._flat_entries = res["suspect_reports"] + res["same_game_sources"] + res["other_matches"]
         self.lbl_res_title.setText(
-            f"嫌疑报告 {len(res['suspect_reports'])} 份 | 同游戏 {len(res['same_game_sources'])} | "
-            f"低频命中 {len(res['other_matches'])}（识别语言：{res['query']['language']}）"
+            tr(
+                "lib_res_done",
+                self._lang,
+                suspect=len(res["suspect_reports"]),
+                same=len(res["same_game_sources"]),
+                other=len(res["other_matches"]),
+                lang=res["query"]["language"],
+            )
         )
 
         self.list_sources.clear()
-        badge_map = {"suspect": "【嫌疑报告】", "same_game": "【同一游戏】", "weak_hit": "【低频命中】"}
+        badge_map = {
+            "suspect": tr("badge_suspect", self._lang),
+            "same_game": tr("badge_same", self._lang),
+            "weak_hit": tr("badge_weak", self._lang),
+        }
         for it in self._flat_entries:
-            txt = (
-                f"{badge_map.get(it['relation'], '')} {it['game_name']} ({it['language']})\n"
-                f"命中 {it['visual_hit_count']} 帧 | 最高相似 {int(round(it['max_visual_sim']*100))}% "
-                f"| 数值 {it['numeric_hit_count']} | 文案 {it['text_hit_count']}"
-            )
+            if self._lang == "en":
+                txt = (
+                    f"{badge_map.get(it['relation'], '')} {it['game_name']} ({it['language']})\n"
+                    f"Hits: {it['visual_hit_count']} | Max sim: {int(round(it['max_visual_sim']*100))}% "
+                    f"| Num: {it['numeric_hit_count']} | Text: {it['text_hit_count']}"
+                )
+            else:
+                txt = (
+                    f"{badge_map.get(it['relation'], '')} {it['game_name']} ({it['language']})\n"
+                    f"命中 {it['visual_hit_count']} 帧 | 最高相似 {int(round(it['max_visual_sim']*100))}% "
+                    f"| 数值 {it['numeric_hit_count']} | 文案 {it['text_hit_count']}"
+                )
             self.list_sources.addItem(QListWidgetItem(txt))
 
         if self._flat_entries:
             self.list_sources.setCurrentRow(0)
         else:
-            self.preview_label.setText("本地库中未找到超过阈值的匹配来源")
-            self.detail_box.setPlainText("可以适当调低「单帧相似度阈值」或先录入更多参考作品。")
+            self.preview_label.setText(tr("lib_no_hits", self._lang))
+            self.detail_box.setPlainText(tr("lib_no_hits_hint", self._lang))
 
     def _on_select_source(self, row: int) -> None:
         if row < 0 or row >= len(self._flat_entries):
@@ -402,38 +466,38 @@ class LibrarySearchTab(QWidget):
             painter.end()
             self.preview_label.setPixmap(canvas)
         else:
-            self.preview_label.setText("无视觉缩略图预览")
+            self.preview_label.setText(tr("lib_preview_none", self._lang))
 
         blocks = [
-            f"<div><b>来源作品</b>：{html_lib.escape(it['game_name'])}（{it['language']}） | 文件：{html_lib.escape(it['file_name'])}</div>",
-            f"<div><b>判定状态</b>：{it['relation']} | 命中 {it['visual_hit_count']} 帧（占比 {int(round(it['visual_hit_ratio']*100))}%）"
-            f" | 最高相似 {int(round(it['max_visual_sim']*100))}% | 平均 {int(round(it['avg_visual_sim']*100))}%</div>",
+            f"<div><b>Source</b>: {html_lib.escape(it['game_name'])} ({it['language']}) | {html_lib.escape(it['file_name'])}</div>",
+            f"<div><b>Status</b>: {it['relation']} | Hits: {it['visual_hit_count']} ({int(round(it['visual_hit_ratio']*100))}%) "
+            f"| Max: {int(round(it['max_visual_sim']*100))}% | Avg: {int(round(it['avg_visual_sim']*100))}%</div>",
         ]
         if it.get("numeric_hits"):
-            blocks.append("<div style='margin-top:8px;'><b>数值线性关系命中</b></div>")
+            blocks.append(f"<div style='margin-top:8px;'><b>{tr('detail_numeric', self._lang)}</b></div>")
             for nh in it["numeric_hits"]:
                 blocks.append(
                     f"<div style='margin:3px 0 5px 8px;'><span style='color:#E5A93C;'>{html_lib.escape(nh['relation_label'])}</span>"
-                    f" | 查询: {nh['values_query']} vs 库内: {nh['values_lib']}</div>"
+                    f" | Q: {nh['values_query']} vs Lib: {nh['values_lib']}</div>"
                 )
         if it.get("text_hits"):
-            blocks.append("<div style='margin-top:8px;'><b>行文重合高亮命中</b></div>")
+            blocks.append(f"<div style='margin-top:8px;'><b>{tr('detail_text', self._lang)}</b></div>")
             for thit in it["text_hits"]:
                 ha = render_qt_highlight_html(thit.get("highlight_html_a"), thit["text_a"])
                 hb = render_qt_highlight_html(thit.get("highlight_html_b"), thit["text_b"])
                 blocks.append(
-                    f"<div style='margin:4px 0 8px 8px;'>相似 {int(round(thit['combined_score']*100))}% | 最长连续重合 {thit.get('longest_common_run', 0)} 字<br/>"
-                    f"<span style='color:#4E8DF5;'>查:</span> {ha}<br/><span style='color:#E5A93C;'>库:</span> {hb}</div>"
+                    f"<div style='margin:4px 0 8px 8px;'>{int(round(thit['combined_score']*100))}% | LCS {thit.get('longest_common_run', 0)}<br/>"
+                    f"<span style='color:#4E8DF5;'>Q:</span> {ha}<br/><span style='color:#E5A93C;'>Lib:</span> {hb}</div>"
                 )
         self.detail_box.setHtml("".join(blocks))
 
     def _export_report(self) -> None:
         if not self._last_result:
             return
-        folder = QFileDialog.getExistingDirectory(self, "选择嫌疑报告导出目录", str(self._default_out_dir))
+        folder = QFileDialog.getExistingDirectory(self, tr("lbl_out_dir", self._lang), str(self._default_out_dir))
         if not folder:
             return
         out_dir = Path(folder) / f"library_suspect_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         exports = export_library_search_report(self._last_result, out_dir)
-        self.lbl_status.setText(f"嫌疑报告已导出：{exports['output_dir']}")
+        self.lbl_status.setText(f"Exported -> {exports['output_dir']}" if self._lang == "en" else f"嫌疑报告已导出：{exports['output_dir']}")
         webbrowser.open(Path(exports["report_html"]).as_uri())
