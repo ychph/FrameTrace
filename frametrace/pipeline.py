@@ -1,19 +1,24 @@
-"""End-to-end 3-channel game video comparison pipeline."""
+"""End-to-end 3-channel media comparison pipeline (Video/Image x Video/Image) with output export."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime
+import json
 from pathlib import Path
 import time
 from typing import Any, Callable
+
+import cv2
+import numpy as np
 
 from .device import ComputeBackend, resolve_backend
 from .numeric_forensics import NumericForensicMatch, NumericSet, extract_numeric_sets, match_numeric_sets
 from .ocr_engine import OcrItem, is_ocr_available, run_ocr
 from .panel_segment import detect_ui_panels
+from .report import save_standalone_report
 from .text_compare import TextBlock, TextMatch, build_text_blocks, match_text_blocks
-from .video_io import SampledFrame, sample_video
+from .video_io import SampledFrame, sample_media
 from .visual_layout import (
     compute_skeleton_similarity,
     compute_static_mask_overlap,
@@ -32,40 +37,118 @@ class AnalysisConfig:
     sample_interval_sec: float = 1.5
     max_frames: int = 90
     top_k_visual: int = 10
-    ocr_max_frames_per_video: int = 18
+    ocr_max_frames_per_video: int = 16
+    ocr_dedup_threshold: float = 0.94  # skip redundant OCR on near-identical frames
     enable_ocr: bool = True
 
 
-def _select_ocr_indices(
-    total_frames: int,
+def _select_dedup_ocr_indices(
+    descs: np.ndarray,
     priority_indices: list[int],
     budget: int,
-) -> list[int]:
-    """Prioritize frames that already matched visually, then fill remaining budget evenly."""
-    chosen: list[int] = []
-    seen: set[int] = set()
+    dedup_thresh: float = 0.94,
+) -> tuple[list[int], int]:
+    """
+    Prioritize visually matched frames, then fill remaining budget evenly,
+    skipping frames that are visually near-identical (cosine >= dedup_thresh)
+    to an already-selected OCR frame.
+
+    Returns (selected_indices, skipped_duplicate_count).
+    """
+    total = len(descs)
+    if total == 0:
+        return [], 0
+
+    candidates: list[int] = []
+    seen_raw: set[int] = set()
     for idx in priority_indices:
-        if 0 <= idx < total_frames and idx not in seen:
-            chosen.append(idx)
-            seen.add(idx)
-            if len(chosen) >= budget:
-                return sorted(chosen)
+        if 0 <= idx < total and idx not in seen_raw:
+            candidates.append(idx)
+            seen_raw.add(idx)
 
-    if total_frames > 0 and len(chosen) < budget:
-        step = max(1, total_frames // max(1, budget - len(chosen)))
-        for idx in range(0, total_frames, step):
-            if idx not in seen:
-                chosen.append(idx)
-                seen.add(idx)
-                if len(chosen) >= budget:
-                    break
-    return sorted(chosen)
+    step = max(1, total // max(1, budget))
+    for idx in range(0, total, step):
+        if idx not in seen_raw:
+            candidates.append(idx)
+            seen_raw.add(idx)
+
+    chosen: list[int] = []
+    chosen_vecs: list[np.ndarray] = []
+    skipped = 0
+
+    for idx in candidates:
+        vec = descs[idx]
+        if chosen_vecs:
+            sims = np.dot(np.stack(chosen_vecs, axis=0), vec)
+            if float(np.max(sims)) >= dedup_thresh:
+                skipped += 1
+                continue
+        chosen.append(idx)
+        chosen_vecs.append(vec)
+        if len(chosen) >= budget:
+            break
+
+    return sorted(chosen), skipped
 
 
-def _format_ts(sec: float) -> str:
+def _format_ts(sec: float, is_image: bool = False) -> str:
+    if is_image:
+        return "单图"
     total = max(0, int(round(sec)))
     m, s = divmod(total, 60)
     return f"{m:02d}:{s:02d}"
+
+
+def _write_image_unicode_safe(path: Path, image_bgr: np.ndarray, quality: int = 88) -> None:
+    ok, buf = cv2.imencode(".jpg", image_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if ok:
+        path.write_bytes(buf.tobytes())
+
+
+def export_analysis_bundle(
+    report: dict[str, Any],
+    output_dir: str | Path,
+    evidence_images: list[tuple[str, np.ndarray, np.ndarray, np.ndarray]] | None = None,
+) -> dict[str, str]:
+    """
+    Save all deliverables into the user-specified output directory:
+    - frametrace_report.html (standalone offline Optical Light-Table)
+    - findings_summary.json  (structured metadata & clues without base64 blobs)
+    - evidence/*.jpg         (side-by-side & overlay evidence stills for direct sharing)
+    """
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    html_path = save_standalone_report(report, out / "frametrace_report.html")
+
+    # Strip base64 images for clean, readable JSON summary
+    lite_report = {
+        "meta": report["meta"],
+        "video_a": report["video_a"],
+        "video_b": report["video_b"],
+        "overview": report["overview"],
+        "findings": [
+            {k: v for k, v in f.items() if k not in {"image_a", "image_b", "image_overlay"}}
+            for f in report["findings"]
+        ],
+    }
+    json_path = out / "findings_summary.json"
+    json_path.write_text(json.dumps(lite_report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    ev_dir = out / "evidence"
+    if evidence_images:
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        for fid, img_a, img_b, img_ov in evidence_images:
+            _write_image_unicode_safe(ev_dir / f"{fid}_overlay.jpg", img_ov)
+            _write_image_unicode_safe(ev_dir / f"{fid}_A.jpg", img_a)
+            _write_image_unicode_safe(ev_dir / f"{fid}_B.jpg", img_b)
+
+    return {
+        "output_dir": str(out.resolve()),
+        "report_html": str(html_path.resolve()),
+        "summary_json": str(json_path.resolve()),
+        "evidence_dir": str(ev_dir.resolve()),
+    }
 
 
 def analyze_videos(
@@ -73,12 +156,11 @@ def analyze_videos(
     video_b_path: str | Path,
     config: AnalysisConfig | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
+    output_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """
-    Run the complete 3-channel lightweight comparison pipeline on two videos.
-
-    Returns a JSON-serializable dictionary powering both the live web Optical Light-Table
-    and standalone offline HTML reports.
+    Run the complete 3-channel lightweight comparison pipeline on two media inputs
+    (video vs video, image vs video, or image vs image).
     """
     t0 = time.perf_counter()
     cfg = config or AnalysisConfig()
@@ -90,30 +172,30 @@ def analyze_videos(
 
     notify(0.04, f"初始化计算后端：{backend.device_name}")
 
-    # 1. Sample both videos & extract static UI masks
-    notify(0.08, "解析参考视频 A 并提取静态 UI 掩膜...")
-    res_a = sample_video(
+    # 1. Sample both inputs (video or single image) & extract static UI masks
+    notify(0.08, "解析参考素材 A...")
+    res_a = sample_media(
         video_a_path,
         sample_interval_sec=cfg.sample_interval_sec,
         max_frames=cfg.max_frames,
-        progress_cb=lambda p, m: notify(0.08 + p * 0.20, f"视频 A：{m}"),
+        progress_cb=lambda p, m: notify(0.08 + p * 0.18, f"素材 A：{m}"),
     )
 
-    notify(0.30, "解析对照视频 B 并提取静态 UI 掩膜...")
-    res_b = sample_video(
+    notify(0.28, "解析对照素材 B...")
+    res_b = sample_media(
         video_b_path,
         sample_interval_sec=cfg.sample_interval_sec,
         max_frames=cfg.max_frames,
-        progress_cb=lambda p, m: notify(0.30 + p * 0.20, f"视频 B：{m}"),
+        progress_cb=lambda p, m: notify(0.28 + p * 0.18, f"素材 B：{m}"),
     )
 
     if not res_a.frames or not res_b.frames:
-        raise RuntimeError("至少有一个视频未能提取到有效帧，请检查视频编码是否完整。")
+        raise RuntimeError("至少有一个素材未能提取到有效帧，请检查文件是否完整。")
 
-    # 2. Visual spatial distribution & UI skeleton matching
-    notify(0.54, "比对空间视觉分布与静态 UI 骨架...")
+    # 2. Vectorized parallel visual spatial distribution & UI skeleton matching
+    notify(0.50, "并行提取空间视觉分布并比对 UI 骨架...")
     static_hud_overlap = compute_static_mask_overlap(res_a.static_ui_mask, res_b.static_ui_mask)
-    visual_candidates, sim_mat = match_visual_frames(
+    visual_candidates, sim_mat, desc_a, desc_b = match_visual_frames(
         res_a.frames,
         res_b.frames,
         res_a.static_ui_mask,
@@ -123,28 +205,30 @@ def analyze_videos(
         min_score=0.42,
     )
 
-    # 3. Unified OCR pass for Numeric Forensics + Text Plagiarism
+    # 3. Unified OCR pass with visual-descriptor deduplication
     ocr_enabled = cfg.enable_ocr and is_ocr_available()
-    ocr_a: dict[int, list[OcrItem]] = {}
-    ocr_b: dict[int, list[OcrItem]] = {}
     num_sets_a: list[NumericSet] = []
     num_sets_b: list[NumericSet] = []
     text_blocks_a: list[TextBlock] = []
     text_blocks_b: list[TextBlock] = []
     numeric_matches: list[NumericForensicMatch] = []
     text_matches: list[TextMatch] = []
+    ocr_skipped_dups = 0
 
     if ocr_enabled:
-        idx_a_list = _select_ocr_indices(
-            len(res_a.frames),
+        idx_a_list, skip_a = _select_dedup_ocr_indices(
+            desc_a,
             [c.idx_a for c in visual_candidates],
             cfg.ocr_max_frames_per_video,
+            dedup_thresh=cfg.ocr_dedup_threshold,
         )
-        idx_b_list = _select_ocr_indices(
-            len(res_b.frames),
+        idx_b_list, skip_b = _select_dedup_ocr_indices(
+            desc_b,
             [c.idx_b for c in visual_candidates],
             cfg.ocr_max_frames_per_video,
+            dedup_thresh=cfg.ocr_dedup_threshold,
         )
+        ocr_skipped_dups = skip_a + skip_b
         total_ocr = max(1, len(idx_a_list) + len(idx_b_list))
         done_ocr = 0
 
@@ -152,28 +236,28 @@ def analyze_videos(
             f = res_a.frames[ia]
             items = run_ocr(f.image_bgr)
             panels = detect_ui_panels(f.image_bgr)
-            ocr_a[ia] = items
             num_sets_a.extend(extract_numeric_sets(items, ia, f.timestamp_sec, panels=panels))
             text_blocks_a.extend(build_text_blocks(items, ia, f.timestamp_sec, panels=panels))
             done_ocr += 1
-            notify(0.60 + 0.25 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
+            notify(0.58 + 0.27 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
 
         for ib in idx_b_list:
             f = res_b.frames[ib]
             items = run_ocr(f.image_bgr)
             panels = detect_ui_panels(f.image_bgr)
-            ocr_b[ib] = items
             num_sets_b.extend(extract_numeric_sets(items, ib, f.timestamp_sec, panels=panels))
             text_blocks_b.extend(build_text_blocks(items, ib, f.timestamp_sec, panels=panels))
             done_ocr += 1
-            notify(0.60 + 0.25 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
+            notify(0.58 + 0.27 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
 
         notify(0.87, "执行数值线性关系法证与长句容错查重...")
         numeric_matches = match_numeric_sets(num_sets_a, num_sets_b, min_score=0.85, top_k=12)
         text_matches = match_text_blocks(text_blocks_a, text_blocks_b, min_score=0.45, top_k=12)
 
-    # 4. Fuse all 3 channels into unified "可疑点合集 (Findings)"
+    # 4. Fuse all 3 channels into unified Findings
     notify(0.92, "合成双片叠印图与可疑点合集...")
+    is_img_a = res_a.media_type == "image"
+    is_img_b = res_b.media_type == "image"
     pair_bucket: dict[tuple[int, int], dict[str, Any]] = {}
 
     def ensure_bucket(ia: int, ib: int) -> dict[str, Any]:
@@ -190,8 +274,8 @@ def analyze_videos(
                 "idx_b": ib,
                 "timestamp_a": fa.timestamp_sec,
                 "timestamp_b": fb.timestamp_sec,
-                "time_label_a": _format_ts(fa.timestamp_sec),
-                "time_label_b": _format_ts(fb.timestamp_sec),
+                "time_label_a": _format_ts(fa.timestamp_sec, is_img_a),
+                "time_label_b": _format_ts(fb.timestamp_sec, is_img_b),
                 "layout_score": round(layout_s, 4),
                 "skeleton_score": round(skel_s, 4),
                 "visual_score": round(0.62 * layout_s + 0.38 * skel_s, 4),
@@ -217,6 +301,8 @@ def analyze_videos(
         b["text_clues"].append(asdict(tm))
 
     findings: list[dict[str, Any]] = []
+    raw_evidence: list[tuple[str, np.ndarray, np.ndarray, np.ndarray]] = []
+
     for idx_num, b in enumerate(pair_bucket.values(), start=1):
         channels: list[str] = []
         if b["visual_score"] >= 0.45:
@@ -229,7 +315,6 @@ def analyze_videos(
         max_num_score = max((c["score"] for c in b["numeric_clues"]), default=0.0)
         max_txt_score = max((c["combined_score"] for c in b["text_clues"]), default=0.0)
 
-        # Resonance score rewards multi-channel co-occurrence cleanly
         resonance = (
             0.50 * b["visual_score"]
             + 0.30 * max_num_score
@@ -242,18 +327,18 @@ def analyze_videos(
         fb = res_b.frames[b["idx_b"]]
         overlay_bgr = render_skeleton_overlay_bgr(fa.image_bgr, fb.image_bgr, b["_skel_a"], b["_skel_b"])
 
-        # Concise neutral summary for the analyst
         reasons: list[str] = []
-        if b["visual_score"] >= 0.45:
+        if b["visual_score"] >= 0.45 or (is_img_a and is_img_b):
             reasons.append(f"空间布局重合 {int(round(b['layout_score'] * 100))}% / UI 骨架 {int(round(b['skeleton_score'] * 100))}%")
         if b["numeric_clues"]:
             reasons.append(b["numeric_clues"][0]["relation_label"])
         if b["text_clues"]:
             reasons.append(f"长句文案容错相似 {int(round(max_txt_score * 100))}%")
 
+        fid = f"finding-{idx_num:02d}"
         findings.append(
             {
-                "id": f"finding-{idx_num}",
+                "id": fid,
                 "idx_a": b["idx_a"],
                 "idx_b": b["idx_b"],
                 "timestamp_a": b["timestamp_a"],
@@ -273,26 +358,32 @@ def analyze_videos(
                 "image_a": encode_image_data_uri(fa.image_bgr),
                 "image_b": encode_image_data_uri(fb.image_bgr),
                 "image_overlay": encode_image_data_uri(overlay_bgr),
+                "_raw_imgs": (fa.image_bgr, fb.image_bgr, overlay_bgr),
             }
         )
 
     findings.sort(key=lambda f: (len(f["channels"]), f["resonance_score"]), reverse=True)
     findings = findings[:18]
 
-    elapsed = round(time.perf_counter() - t0, 2)
-    notify(1.0, f"分析完成，共提取 {len(findings)} 处可疑点（耗时 {elapsed}s）")
+    for f in findings:
+        img_a, img_b, img_ov = f.pop("_raw_imgs")
+        raw_evidence.append((f["id"], img_a, img_b, img_ov))
 
-    return {
+    elapsed = round(time.perf_counter() - t0, 2)
+
+    report: dict[str, Any] = {
         "meta": {
             "tool": "FrameTrace",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "elapsed_sec": elapsed,
             "backend": asdict(backend),
             "ocr_enabled": ocr_enabled,
+            "ocr_skipped_duplicates": ocr_skipped_dups,
         },
         "video_a": {
             "name": Path(video_a_path).name,
+            "media_type": res_a.media_type,
             "duration_sec": res_a.duration_sec,
             "fps": res_a.fps,
             "resolution": f"{res_a.width}x{res_a.height}",
@@ -300,6 +391,7 @@ def analyze_videos(
         },
         "video_b": {
             "name": Path(video_b_path).name,
+            "media_type": res_b.media_type,
             "duration_sec": res_b.duration_sec,
             "fps": res_b.fps,
             "resolution": f"{res_b.width}x{res_b.height}",
@@ -315,3 +407,10 @@ def analyze_videos(
         },
         "findings": findings,
     }
+
+    if output_dir is not None:
+        notify(0.97, "导出报告与证据图片到指定目录...")
+        report["exports"] = export_analysis_bundle(report, output_dir, evidence_images=raw_evidence)
+
+    notify(1.0, f"分析完成，共提取 {len(findings)} 处可疑点（耗时 {elapsed}s）")
+    return report

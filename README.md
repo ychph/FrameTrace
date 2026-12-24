@@ -18,18 +18,26 @@
 
 ## 快速开始
 
-### 1. 一键启动桌面检片台（推荐）
+### 1. 双击打开原生桌面软件（推荐）
+
+直接双击根目录下的 **`FrameTrace.cmd`**，或在终端运行：
 
 ```powershell
 python launch.py
 ```
 
-启动后自动在默认浏览器打开本地检片台（默认 `http://127.0.0.1:8765`），拖入视频 A 与视频 B 即可开始分析；也支持点击界面中的「生成内置样例并运行」直接体验。
+* 支持 **视频 vs 视频**、**图片 vs 视频**、**图片 vs 图片**（支持中文路径拖放）。
+* 支持自由指定**输出目录**，分析完成后自动导出 `frametrace_report.html`（离线交互检片报告）、`findings_summary.json` 以及 `evidence/*.jpg` 叠印证据图。
+* 也支持点击界面中的「运行内置换皮样例」一键体验。
 
-### 2. 命令行直接比对并导出离线报告
+### 2. 命令行模式 / Web 模式
 
 ```powershell
-python launch.py --cli video_a.mp4 video_b.mp4 --out report.html --device auto
+# 命令行直接比对并输出到指定目录
+python launch.py --cli media_a.png media_b.mp4 --out-dir ./my_report --device auto
+
+# 如需浏览器版本地检片台
+python launch.py --web
 ```
 
 ## GPU / CPU 双路径说明

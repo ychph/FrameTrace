@@ -1,4 +1,4 @@
-"""Video decoding, scene-aware frame sampling, and static HUD/UI mask extraction."""
+"""Unified media decoding (videos & single images), scene-aware sampling, and static HUD mask."""
 
 from __future__ import annotations
 
@@ -9,10 +9,13 @@ from typing import Callable
 import cv2
 import numpy as np
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".m4v", ".wmv"}
+
 
 @dataclass
 class SampledFrame:
-    """A representative frame sampled from a gameplay video."""
+    """A representative frame sampled from a gameplay video or single image."""
 
     index: int
     timestamp_sec: float
@@ -23,7 +26,7 @@ class SampledFrame:
 
 @dataclass
 class VideoSampleResult:
-    """Result of sampling a video and extracting its static UI mask."""
+    """Result of sampling a video or image and extracting its static UI mask."""
 
     path: str
     fps: float
@@ -32,6 +35,19 @@ class VideoSampleResult:
     height: int
     frames: list[SampledFrame]
     static_ui_mask: np.ndarray  # uint8 (H, W), 0 or 255
+    media_type: str = "video"  # "video" or "image"
+
+
+def is_image_path(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in IMAGE_EXTENSIONS
+
+
+def _read_image_unicode_safe(path: str | Path) -> np.ndarray | None:
+    """Read image supporting Chinese/Unicode paths on Windows."""
+    raw = np.fromfile(str(path), dtype=np.uint8)
+    if raw.size == 0:
+        return None
+    return cv2.imdecode(raw, cv2.IMREAD_COLOR)
 
 
 def _resize_preserve_analysis(frame_bgr: np.ndarray, target_width: int = 640, target_height: int = 360) -> np.ndarray:
@@ -40,7 +56,7 @@ def _resize_preserve_analysis(frame_bgr: np.ndarray, target_width: int = 640, ta
 
 
 def _frame_hist_signature(frame_bgr: np.ndarray) -> np.ndarray:
-    """Lightweight grayscale + edge histogram for fast scene-cut detection."""
+    """Lightweight grayscale histogram for fast scene-cut detection."""
     small = cv2.resize(frame_bgr, (160, 90), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     hist = cv2.calcHist([gray], [0], None, [32], [0, 256]).flatten()
@@ -55,23 +71,18 @@ def compute_static_ui_mask(
 ) -> np.ndarray:
     """
     Estimate static HUD/UI regions using temporal standard deviation + edge presence.
-
-    Background gameplay moves constantly (high temporal std), while static UI overlays
-    (health bars, minimaps, skill wheels, currency panels) remain stable (low std) AND
-    contain crisp visual edges (distinguishing them from flat black letterboxes).
+    For single images or clips with <3 frames, gracefully falls back to Canny edge structure.
     """
     if not frames_bgr:
         return np.zeros((360, 640), dtype=np.uint8)
 
     h, w = frames_bgr[0].shape[:2]
     if len(frames_bgr) < 3:
-        # Fallback for very short clips: use Canny edges directly
         gray = cv2.cvtColor(frames_bgr[0], cv2.COLOR_BGR2GRAY)
         edges = cv2.Canny(gray, 50, 150)
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
         return cv2.dilate(edges, kernel, iterations=1)
 
-    # Subsample up to 40 evenly spaced frames to keep memory & time bounded
     step = max(1, len(frames_bgr) // 40)
     subset = frames_bgr[::step][:40]
     gray_stack = np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32) for f in subset], axis=0)
@@ -79,7 +90,6 @@ def compute_static_ui_mask(
     temporal_std = np.std(gray_stack, axis=0)
     median_img = np.median(gray_stack, axis=0).astype(np.uint8)
 
-    # Edge magnitude on the temporal median cleanly captures persistent UI borders/icons
     gx = cv2.Sobel(median_img, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(median_img, cv2.CV_32F, 0, 1, ksize=3)
     grad_mag = cv2.magnitude(gx, gy)
@@ -88,18 +98,45 @@ def compute_static_ui_mask(
     has_structure = grad_mag >= edge_thresh
     raw_mask = np.where(low_motion & has_structure, 255, 0).astype(np.uint8)
 
-    # Clean tiny noise dots and gently connect nearby UI border fragments
     open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
     close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
     mask = cv2.morphologyEx(raw_mask, cv2.MORPH_OPEN, open_k)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, close_k)
 
-    # If temporal mask is nearly empty (e.g., rapidly cutting menus), fall back to median edges
     if int(np.count_nonzero(mask)) < int(0.003 * h * w):
         edges = cv2.Canny(median_img, 50, 140)
         mask = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, close_k)
 
     return mask
+
+
+def sample_image(
+    image_path: str | Path,
+    analysis_size: tuple[int, int] = (640, 360),
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> VideoSampleResult:
+    """Load a single image as a 1-frame VideoSampleResult for unified comparison."""
+    path_str = str(image_path)
+    img = _read_image_unicode_safe(image_path)
+    if img is None:
+        raise RuntimeError(f"无法读取图片文件: {path_str}")
+
+    h, w = img.shape[:2]
+    resized = _resize_preserve_analysis(img, analysis_size[0], analysis_size[1])
+    frame = SampledFrame(index=0, timestamp_sec=0.0, image_bgr=resized, scene_id=0, is_scene_cut=True)
+    mask = compute_static_ui_mask([resized])
+    if progress_cb:
+        progress_cb(1.0, "单图加载完成")
+    return VideoSampleResult(
+        path=path_str,
+        fps=0.0,
+        duration_sec=0.0,
+        width=w,
+        height=h,
+        frames=[frame],
+        static_ui_mask=mask,
+        media_type="image",
+    )
 
 
 def sample_video(
@@ -110,9 +147,7 @@ def sample_video(
     analysis_size: tuple[int, int] = (640, 360),
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> VideoSampleResult:
-    """
-    Decode a video and sample representative frames using hybrid interval + scene-cut detection.
-    """
+    """Decode a video and sample representative frames using hybrid interval + scene-cut detection."""
     path_str = str(video_path)
     cap = cv2.VideoCapture(path_str)
     if not cap.isOpened():
@@ -127,13 +162,11 @@ def sample_video(
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or analysis_size[1])
         duration_sec = (total_frames / fps) if total_frames > 0 else 0.0
 
-        # Auto-adapt sampling interval for longer videos so we stay within max_frames
         effective_interval = max(0.5, float(sample_interval_sec))
         if duration_sec > 0 and (duration_sec / effective_interval) > max_frames:
             effective_interval = duration_sec / float(max_frames)
 
         stride = max(1, int(round(fps * effective_interval)))
-        # For scene detection, peek every ~0.5s or stride/2
         probe_stride = max(1, min(stride, int(round(fps * 0.5))))
 
         sampled: list[SampledFrame] = []
@@ -147,8 +180,7 @@ def sample_video(
             if not ok:
                 break
 
-            should_probe = (frame_idx % probe_stride == 0)
-            if should_probe:
+            if frame_idx % probe_stride == 0:
                 ret, frame = cap.retrieve()
                 if not ret or frame is None:
                     frame_idx += 1
@@ -194,6 +226,28 @@ def sample_video(
             height=height,
             frames=sampled,
             static_ui_mask=static_mask,
+            media_type="video",
         )
     finally:
         cap.release()
+
+
+def sample_media(
+    media_path: str | Path,
+    sample_interval_sec: float = 1.5,
+    max_frames: int = 120,
+    scene_cut_threshold: float = 0.28,
+    analysis_size: tuple[int, int] = (640, 360),
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> VideoSampleResult:
+    """Unified entry point accepting either a single image or a video file."""
+    if is_image_path(media_path):
+        return sample_image(media_path, analysis_size=analysis_size, progress_cb=progress_cb)
+    return sample_video(
+        media_path,
+        sample_interval_sec=sample_interval_sec,
+        max_frames=max_frames,
+        scene_cut_threshold=scene_cut_threshold,
+        analysis_size=analysis_size,
+        progress_cb=progress_cb,
+    )

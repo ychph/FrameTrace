@@ -2,6 +2,7 @@ opencv-python>=4.8.0
 numpy>=1.24.0
 Pillow>=10.0.0
 rapidocr-onnxruntime>=1.3.0
+PyQt5>=5.15.0
 # Optional GPU / tensor acceleration:
 # torch>=2.1.0
 # onnxruntime-gpu>=1.17.0
