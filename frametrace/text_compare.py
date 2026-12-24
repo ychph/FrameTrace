@@ -7,6 +7,7 @@ from difflib import SequenceMatcher
 import re
 
 from .ocr_engine import OcrItem
+from .panel_segment import UiPanelBox, group_ocr_by_panel
 
 # High-frequency generic game UI labels that should NOT trigger text plagiarism alerts
 GENERIC_GAME_TERMS = {
@@ -71,17 +72,13 @@ def is_meaningful_game_text(raw_text: str, min_chars: int = 8) -> bool:
     return True
 
 
-def build_text_blocks(
+def _merge_lines_into_blocks(
     ocr_items: list[OcrItem],
     frame_idx: int,
     timestamp_sec: float,
-    line_gap_y: float = 0.055,
-    align_gap_x: float = 0.14,
+    line_gap_y: float,
+    align_gap_x: float,
 ) -> list[TextBlock]:
-    """
-    Merge vertically adjacent OCR lines into coherent paragraph/tooltip blocks so multi-line
-    skill descriptions or tutorial prompts are compared as whole sentences.
-    """
     if not ocr_items:
         return []
 
@@ -114,6 +111,34 @@ def build_text_blocks(
                     normalized_text=normalize_text(raw),
                 )
             )
+    return blocks
+
+
+def build_text_blocks(
+    ocr_items: list[OcrItem],
+    frame_idx: int,
+    timestamp_sec: float,
+    line_gap_y: float = 0.055,
+    align_gap_x: float = 0.14,
+    panels: list[UiPanelBox] | None = None,
+) -> list[TextBlock]:
+    """
+    Merge adjacent OCR lines into coherent paragraph/tooltip blocks.
+    When UI panels are provided, merging is strictly scoped within each panel container
+    so neighboring cards or sidebars never bleed into each other.
+    """
+    if not ocr_items:
+        return []
+
+    if not panels:
+        return _merge_lines_into_blocks(ocr_items, frame_idx, timestamp_sec, line_gap_y, align_gap_x)
+
+    grouped, unboxed = group_ocr_by_panel(ocr_items, panels)
+    blocks: list[TextBlock] = []
+    for p_items in grouped.values():
+        blocks.extend(_merge_lines_into_blocks(p_items, frame_idx, timestamp_sec, line_gap_y, align_gap_x))
+    if unboxed:
+        blocks.extend(_merge_lines_into_blocks(unboxed, frame_idx, timestamp_sec, line_gap_y, align_gap_x))
     return blocks
 
 

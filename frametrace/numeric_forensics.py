@@ -9,6 +9,7 @@ import re
 import numpy as np
 
 from .ocr_engine import OcrItem
+from .panel_segment import UiPanelBox, group_ocr_by_panel
 
 
 def _pearson_r(x: np.ndarray, y: np.ndarray) -> float:
@@ -117,26 +118,13 @@ def is_trivial_sequence(values: list[float]) -> bool:
     return False
 
 
-def extract_numeric_sets(
-    ocr_items: list[OcrItem],
+def _cluster_numeric_nodes_by_distance(
+    num_nodes: list[tuple[OcrItem, list[tuple[float, str]]]],
     frame_idx: int,
     timestamp_sec: float,
-    cluster_radius: float = 0.28,
+    cluster_radius: float,
 ) -> list[NumericSet]:
-    """
-    Cluster spatially adjacent numeric OCR items on screen into NumericSet groups.
-    Also emits a panel-wide set if the screen contains 3..18 distinct panel numbers.
-    """
-    num_nodes: list[tuple[OcrItem, list[tuple[float, str]]]] = []
-    for item in ocr_items:
-        parsed = parse_numbers_from_text(item.text)
-        if parsed:
-            num_nodes.append((item, parsed))
-
-    if not num_nodes:
-        return []
-
-    # Connected-component spatial clustering (simple, deterministic, fast)
+    """Fallback spatial distance clustering for unboxed HUD numbers."""
     n = len(num_nodes)
     visited = [False] * n
     sets: list[NumericSet] = []
@@ -160,7 +148,6 @@ def extract_numeric_sets(
                     visited[j] = True
                     queue.append(j)
 
-        # Sort items top-to-bottom, left-to-right for deterministic ordering
         comp.sort(key=lambda idx: (round(num_nodes[idx][0].cy, 2), round(num_nodes[idx][0].cx, 2)))
         vals: list[float] = []
         raws: list[str] = []
@@ -185,6 +172,63 @@ def extract_numeric_sets(
                     region_box=(round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)),
                 )
             )
+    return sets
+
+
+def extract_numeric_sets(
+    ocr_items: list[OcrItem],
+    frame_idx: int,
+    timestamp_sec: float,
+    cluster_radius: float = 0.28,
+    panels: list[UiPanelBox] | None = None,
+) -> list[NumericSet]:
+    """
+    Group numeric OCR items into clean NumericSets.
+
+    Strategy:
+    1. Panel-first grouping: if UI panel containers are detected, numbers inside the same
+       panel/modal/card form a clean panel-scoped set (preventing cross-panel contamination
+       from nearby currency bars and keeping wide two-column stat tables intact).
+    2. Distance fallback: any unboxed HUD numbers are grouped by spatial proximity.
+    """
+    if not ocr_items:
+        return []
+
+    sets: list[NumericSet] = []
+    if panels:
+        panel_map = {p.panel_id: p for p in panels}
+        grouped, unboxed = group_ocr_by_panel(ocr_items, panels)
+        for pid, p_items in grouped.items():
+            p_sorted = sorted(p_items, key=lambda it: (round(it.cy, 2), round(it.cx, 2)))
+            vals: list[float] = []
+            raws: list[str] = []
+            for item in p_sorted:
+                for v, tok in parse_numbers_from_text(item.text):
+                    vals.append(v)
+                    raws.append(tok)
+            if 3 <= len(vals) <= 24 and not is_trivial_sequence(vals):
+                box = panel_map[pid]
+                sets.append(
+                    NumericSet(
+                        frame_idx=frame_idx,
+                        timestamp_sec=timestamp_sec,
+                        values=vals,
+                        raw_tokens=raws,
+                        region_box=(round(box.x0, 3), round(box.y0, 3), round(box.x1, 3), round(box.y1, 3)),
+                    )
+                )
+        fallback_items = unboxed
+    else:
+        fallback_items = ocr_items
+
+    num_nodes: list[tuple[OcrItem, list[tuple[float, str]]]] = []
+    for item in fallback_items:
+        parsed = parse_numbers_from_text(item.text)
+        if parsed:
+            num_nodes.append((item, parsed))
+
+    if num_nodes:
+        sets.extend(_cluster_numeric_nodes_by_distance(num_nodes, frame_idx, timestamp_sec, cluster_radius))
 
     return sets
 

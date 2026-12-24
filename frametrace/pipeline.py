@@ -11,6 +11,7 @@ from typing import Any, Callable
 from .device import ComputeBackend, resolve_backend
 from .numeric_forensics import NumericForensicMatch, NumericSet, extract_numeric_sets, match_numeric_sets
 from .ocr_engine import OcrItem, is_ocr_available, run_ocr
+from .panel_segment import detect_ui_panels
 from .text_compare import TextBlock, TextMatch, build_text_blocks, match_text_blocks
 from .video_io import SampledFrame, sample_video
 from .visual_layout import (
@@ -150,18 +151,20 @@ def analyze_videos(
         for ia in idx_a_list:
             f = res_a.frames[ia]
             items = run_ocr(f.image_bgr)
+            panels = detect_ui_panels(f.image_bgr)
             ocr_a[ia] = items
-            num_sets_a.extend(extract_numeric_sets(items, ia, f.timestamp_sec))
-            text_blocks_a.extend(build_text_blocks(items, ia, f.timestamp_sec))
+            num_sets_a.extend(extract_numeric_sets(items, ia, f.timestamp_sec, panels=panels))
+            text_blocks_a.extend(build_text_blocks(items, ia, f.timestamp_sec, panels=panels))
             done_ocr += 1
             notify(0.60 + 0.25 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
 
         for ib in idx_b_list:
             f = res_b.frames[ib]
             items = run_ocr(f.image_bgr)
+            panels = detect_ui_panels(f.image_bgr)
             ocr_b[ib] = items
-            num_sets_b.extend(extract_numeric_sets(items, ib, f.timestamp_sec))
-            text_blocks_b.extend(build_text_blocks(items, ib, f.timestamp_sec))
+            num_sets_b.extend(extract_numeric_sets(items, ib, f.timestamp_sec, panels=panels))
+            text_blocks_b.extend(build_text_blocks(items, ib, f.timestamp_sec, panels=panels))
             done_ocr += 1
             notify(0.60 + 0.25 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
 
