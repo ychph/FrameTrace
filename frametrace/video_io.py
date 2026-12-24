@@ -146,6 +146,45 @@ def sample_image(
     )
 
 
+def _probe_video_crop_box(
+    video_path: str,
+    total_frames: int,
+    probe_count: int = 12,
+) -> tuple[int, int, int, int] | None:
+    """
+    Fast low-memory pre-pass: seek ~12 evenly spaced frames to detect an embedded
+    game window crop box WITHOUT holding full-resolution sampled frames in RAM.
+    """
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return None
+    try:
+        probes: list[np.ndarray] = []
+        if total_frames > probe_count:
+            indices = np.linspace(0, max(0, total_frames - 1), probe_count, dtype=int)
+            for idx in indices:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    probes.append(frame)
+        else:
+            # Fallback for short videos or streams with unknown frame count
+            step = max(1, total_frames // max(1, probe_count)) if total_frames > 0 else 15
+            i = 0
+            while len(probes) < probe_count:
+                ok = cap.grab()
+                if not ok:
+                    break
+                if i % step == 0:
+                    ret, frame = cap.retrieve()
+                    if ret and frame is not None:
+                        probes.append(frame)
+                i += 1
+        return detect_game_viewport_box(probes) if probes else None
+    finally:
+        cap.release()
+
+
 def sample_video(
     video_path: str | Path,
     sample_interval_sec: float = 1.5,
@@ -170,6 +209,11 @@ def sample_video(
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or analysis_size[1])
         duration_sec = (total_frames / fps) if total_frames > 0 else 0.0
 
+        # Pre-compute crop box on ~12 probe frames so main loop crops & resizes on the fly (<60MB RAM even for 4K)
+        crop_box: tuple[int, int, int, int] | None = None
+        if auto_crop_window:
+            crop_box = _probe_video_crop_box(path_str, total_frames, probe_count=12)
+
         effective_interval = max(0.5, float(sample_interval_sec))
         if duration_sec > 0 and (duration_sec / effective_interval) > max_frames:
             effective_interval = duration_sec / float(max_frames)
@@ -177,7 +221,7 @@ def sample_video(
         stride = max(1, int(round(fps * effective_interval)))
         probe_stride = max(1, min(stride, int(round(fps * 0.5))))
 
-        raw_sampled: list[tuple[int, float, np.ndarray, int, bool]] = []
+        sampled: list[SampledFrame] = []
         prev_sig: np.ndarray | None = None
         last_kept_idx = -stride
         scene_id = 0
@@ -194,6 +238,9 @@ def sample_video(
                     frame_idx += 1
                     continue
 
+                if crop_box is not None:
+                    frame = apply_viewport_crop(frame, crop_box)
+
                 sig = _frame_hist_signature(frame)
                 is_cut = False
                 if prev_sig is not None:
@@ -204,29 +251,26 @@ def sample_video(
                 prev_sig = sig
 
                 due_by_interval = (frame_idx - last_kept_idx) >= stride
-                if (due_by_interval or is_cut) and len(raw_sampled) < max_frames:
-                    # Keep original frame only if auto_crop_window is requested, else resize immediately to save RAM
-                    kept_img = frame if auto_crop_window else _resize_preserve_analysis(frame, analysis_size[0], analysis_size[1])
-                    raw_sampled.append((frame_idx, round(frame_idx / fps, 2), kept_img, scene_id, is_cut))
+                if (due_by_interval or is_cut) and len(sampled) < max_frames:
+                    resized = _resize_preserve_analysis(frame, analysis_size[0], analysis_size[1])
+                    sampled.append(
+                        SampledFrame(
+                            index=frame_idx,
+                            timestamp_sec=round(frame_idx / fps, 2),
+                            image_bgr=resized,
+                            scene_id=scene_id,
+                            is_scene_cut=is_cut,
+                        )
+                    )
                     last_kept_idx = frame_idx
 
                 if progress_cb and total_frames > 0 and (frame_idx % max(1, probe_stride * 4) == 0):
-                    progress_cb(min(1.0, frame_idx / total_frames), f"抽帧中 ({len(raw_sampled)} 帧)")
+                    progress_cb(min(1.0, frame_idx / total_frames), f"抽帧中 ({len(sampled)} 帧)")
 
             frame_idx += 1
 
         if duration_sec <= 0 and frame_idx > 0:
             duration_sec = round(frame_idx / fps, 2)
-
-        crop_box: tuple[int, int, int, int] | None = None
-        if auto_crop_window and raw_sampled:
-            crop_box = detect_game_viewport_box([item[2] for item in raw_sampled])
-
-        sampled: list[SampledFrame] = []
-        for f_idx, ts, img, s_id, is_cut in raw_sampled:
-            if auto_crop_window:
-                img = _resize_preserve_analysis(apply_viewport_crop(img, crop_box), analysis_size[0], analysis_size[1])
-            sampled.append(SampledFrame(index=f_idx, timestamp_sec=ts, image_bgr=img, scene_id=s_id, is_scene_cut=is_cut))
 
         static_mask = compute_static_ui_mask([f.image_bgr for f in sampled])
         return VideoSampleResult(
