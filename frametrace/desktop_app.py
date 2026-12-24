@@ -32,6 +32,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QSlider,
     QSplitter,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -39,6 +40,7 @@ from PyQt5.QtWidgets import (
 
 from .demo_gen import generate_demo_pair
 from .device import resolve_backend
+from .library_tab import LibrarySearchTab
 from .pipeline import AnalysisConfig, analyze_videos
 from .text_compare import TextMatch, match_text_blocks_fast
 from .text_scanner import entries_to_text_blocks, export_text_scan_report, scan_game_directory
@@ -109,6 +111,24 @@ QProgressBar {
 }
 QProgressBar::chunk {
     background-color: #4E8DF5;
+}
+QTabWidget::pane {
+    border: 1px solid #383C45;
+    background-color: #1E2024;
+}
+QTabBar::tab {
+    background-color: #26292F;
+    color: #9BA1AE;
+    border: 1px solid #383C45;
+    border-bottom: none;
+    padding: 7px 16px;
+    margin-right: 2px;
+}
+QTabBar::tab:selected {
+    background-color: #1E2024;
+    color: #E6E8EC;
+    border-top: 2px solid #4E8DF5;
+    font-weight: 600;
 }
 """
 
@@ -345,6 +365,15 @@ class FrameTraceWindow(QMainWindow):
         header.addWidget(self.lbl_backend)
         main_layout.addLayout(header)
 
+        # Two-tab workspace: Tab 1 (1-to-1 Light-Table) + Tab 2 (1-to-N Local Library Search)
+        self.tabs = QTabWidget()
+        main_layout.addWidget(self.tabs, 1)
+
+        tab_pair = QWidget()
+        pair_layout = QVBoxLayout(tab_pair)
+        pair_layout.setContentsMargins(8, 8, 8, 8)
+        pair_layout.setSpacing(10)
+
         # Intake & Output control panel
         panel = QFrame()
         panel.setObjectName("PanelSurface")
@@ -404,6 +433,10 @@ class FrameTraceWindow(QMainWindow):
         self.combo_interval.setCurrentIndex(1)
         row_opts.addWidget(self.combo_interval)
 
+        self.chk_crop = QCheckBox("自动脱壳（裁切游戏窗口）")
+        self.chk_crop.setChecked(True)
+        row_opts.addWidget(self.chk_crop)
+
         self.chk_ocr = QCheckBox("启用数值法证与文案查重 (OCR)")
         self.chk_ocr.setChecked(True)
         row_opts.addWidget(self.chk_ocr)
@@ -429,7 +462,7 @@ class FrameTraceWindow(QMainWindow):
         prog_row.addWidget(self.lbl_status)
         p_layout.addLayout(prog_row)
 
-        main_layout.addWidget(panel)
+        pair_layout.addWidget(panel)
 
         # Workspace Splitter: Optical Comparator (left) + Findings & Forensics (right)
         splitter = QSplitter(Qt.Horizontal)
@@ -499,7 +532,11 @@ class FrameTraceWindow(QMainWindow):
         splitter.addWidget(left_box)
         splitter.addWidget(right_box)
         splitter.setSizes([820, 400])
-        main_layout.addWidget(splitter, 1)
+        pair_layout.addWidget(splitter, 1)
+
+        self.library_tab = LibrarySearchTab(self._default_out_root, parent=self)
+        self.tabs.addTab(tab_pair, "双素材精比检片台 (1 对 1)")
+        self.tabs.addTab(self.library_tab, "本地库入库与匹配搜索 (1 对 N)")
 
         self._set_mode("overlay")
 
@@ -531,6 +568,7 @@ class FrameTraceWindow(QMainWindow):
             device=self.combo_device.currentText(),
             sample_interval_sec=intervals[self.combo_interval.currentIndex()],
             enable_ocr=self.chk_ocr.isChecked(),
+            auto_crop_window=self.chk_crop.isChecked(),
         )
 
     def _resolve_run_output_dir(self) -> Path:

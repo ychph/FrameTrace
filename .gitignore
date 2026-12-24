@@ -9,6 +9,7 @@ build/
 *.egg-info/
 runs/
 output/
+data/
 *.mp4
 *.mov
 *.mkv

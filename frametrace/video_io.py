@@ -9,6 +9,8 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from .window_crop import apply_viewport_crop, detect_game_viewport_box
+
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".m4v", ".wmv"}
 
@@ -36,6 +38,7 @@ class VideoSampleResult:
     frames: list[SampledFrame]
     static_ui_mask: np.ndarray  # uint8 (H, W), 0 or 255
     media_type: str = "video"  # "video" or "image"
+    cropped_viewport: tuple[int, int, int, int] | None = None
 
 
 def is_image_path(path: str | Path) -> bool:
@@ -113,6 +116,7 @@ def compute_static_ui_mask(
 def sample_image(
     image_path: str | Path,
     analysis_size: tuple[int, int] = (640, 360),
+    auto_crop_window: bool = False,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> VideoSampleResult:
     """Load a single image as a 1-frame VideoSampleResult for unified comparison."""
@@ -122,7 +126,9 @@ def sample_image(
         raise RuntimeError(f"无法读取图片文件: {path_str}")
 
     h, w = img.shape[:2]
-    resized = _resize_preserve_analysis(img, analysis_size[0], analysis_size[1])
+    crop_box = detect_game_viewport_box([img]) if auto_crop_window else None
+    cropped = apply_viewport_crop(img, crop_box)
+    resized = _resize_preserve_analysis(cropped, analysis_size[0], analysis_size[1])
     frame = SampledFrame(index=0, timestamp_sec=0.0, image_bgr=resized, scene_id=0, is_scene_cut=True)
     mask = compute_static_ui_mask([resized])
     if progress_cb:
@@ -136,6 +142,7 @@ def sample_image(
         frames=[frame],
         static_ui_mask=mask,
         media_type="image",
+        cropped_viewport=crop_box,
     )
 
 
@@ -145,6 +152,7 @@ def sample_video(
     max_frames: int = 120,
     scene_cut_threshold: float = 0.28,
     analysis_size: tuple[int, int] = (640, 360),
+    auto_crop_window: bool = False,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> VideoSampleResult:
     """Decode a video and sample representative frames using hybrid interval + scene-cut detection."""
@@ -169,7 +177,7 @@ def sample_video(
         stride = max(1, int(round(fps * effective_interval)))
         probe_stride = max(1, min(stride, int(round(fps * 0.5))))
 
-        sampled: list[SampledFrame] = []
+        raw_sampled: list[tuple[int, float, np.ndarray, int, bool]] = []
         prev_sig: np.ndarray | None = None
         last_kept_idx = -stride
         scene_id = 0
@@ -196,26 +204,29 @@ def sample_video(
                 prev_sig = sig
 
                 due_by_interval = (frame_idx - last_kept_idx) >= stride
-                if (due_by_interval or is_cut) and len(sampled) < max_frames:
-                    resized = _resize_preserve_analysis(frame, analysis_size[0], analysis_size[1])
-                    sampled.append(
-                        SampledFrame(
-                            index=frame_idx,
-                            timestamp_sec=round(frame_idx / fps, 2),
-                            image_bgr=resized,
-                            scene_id=scene_id,
-                            is_scene_cut=is_cut,
-                        )
-                    )
+                if (due_by_interval or is_cut) and len(raw_sampled) < max_frames:
+                    # Keep original frame only if auto_crop_window is requested, else resize immediately to save RAM
+                    kept_img = frame if auto_crop_window else _resize_preserve_analysis(frame, analysis_size[0], analysis_size[1])
+                    raw_sampled.append((frame_idx, round(frame_idx / fps, 2), kept_img, scene_id, is_cut))
                     last_kept_idx = frame_idx
 
                 if progress_cb and total_frames > 0 and (frame_idx % max(1, probe_stride * 4) == 0):
-                    progress_cb(min(1.0, frame_idx / total_frames), f"抽帧中 ({len(sampled)} 帧)")
+                    progress_cb(min(1.0, frame_idx / total_frames), f"抽帧中 ({len(raw_sampled)} 帧)")
 
             frame_idx += 1
 
         if duration_sec <= 0 and frame_idx > 0:
             duration_sec = round(frame_idx / fps, 2)
+
+        crop_box: tuple[int, int, int, int] | None = None
+        if auto_crop_window and raw_sampled:
+            crop_box = detect_game_viewport_box([item[2] for item in raw_sampled])
+
+        sampled: list[SampledFrame] = []
+        for f_idx, ts, img, s_id, is_cut in raw_sampled:
+            if auto_crop_window:
+                img = _resize_preserve_analysis(apply_viewport_crop(img, crop_box), analysis_size[0], analysis_size[1])
+            sampled.append(SampledFrame(index=f_idx, timestamp_sec=ts, image_bgr=img, scene_id=s_id, is_scene_cut=is_cut))
 
         static_mask = compute_static_ui_mask([f.image_bgr for f in sampled])
         return VideoSampleResult(
@@ -227,6 +238,7 @@ def sample_video(
             frames=sampled,
             static_ui_mask=static_mask,
             media_type="video",
+            cropped_viewport=crop_box,
         )
     finally:
         cap.release()
@@ -238,16 +250,23 @@ def sample_media(
     max_frames: int = 120,
     scene_cut_threshold: float = 0.28,
     analysis_size: tuple[int, int] = (640, 360),
+    auto_crop_window: bool = False,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> VideoSampleResult:
     """Unified entry point accepting either a single image or a video file."""
     if is_image_path(media_path):
-        return sample_image(media_path, analysis_size=analysis_size, progress_cb=progress_cb)
+        return sample_image(
+            media_path,
+            analysis_size=analysis_size,
+            auto_crop_window=auto_crop_window,
+            progress_cb=progress_cb,
+        )
     return sample_video(
         media_path,
         sample_interval_sec=sample_interval_sec,
         max_frames=max_frames,
         scene_cut_threshold=scene_cut_threshold,
         analysis_size=analysis_size,
+        auto_crop_window=auto_crop_window,
         progress_cb=progress_cb,
     )

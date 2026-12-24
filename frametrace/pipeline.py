@@ -40,6 +40,7 @@ class AnalysisConfig:
     ocr_max_frames_per_video: int = 16
     ocr_dedup_threshold: float = 0.94  # skip redundant OCR on near-identical frames
     enable_ocr: bool = True
+    auto_crop_window: bool = False  # '脱壳': crop embedded game window out of desktop recording
 
 
 def _select_dedup_ocr_indices(
@@ -178,6 +179,7 @@ def analyze_videos(
         video_a_path,
         sample_interval_sec=cfg.sample_interval_sec,
         max_frames=cfg.max_frames,
+        auto_crop_window=cfg.auto_crop_window,
         progress_cb=lambda p, m: notify(0.08 + p * 0.18, f"素材 A：{m}"),
     )
 
@@ -186,6 +188,7 @@ def analyze_videos(
         video_b_path,
         sample_interval_sec=cfg.sample_interval_sec,
         max_frames=cfg.max_frames,
+        auto_crop_window=cfg.auto_crop_window,
         progress_cb=lambda p, m: notify(0.28 + p * 0.18, f"素材 B：{m}"),
     )
 
