@@ -45,6 +45,11 @@ def _spearman_rho(x: np.ndarray, y: np.ndarray) -> float:
 
 # Matches numbers including decimals, percentages, and k/w suffixes
 _NUM_PATTERN = re.compile(r"(?<![A-Za-z0-9])([+-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*([%kKwW万千])?")
+# Patterns to strip before extracting stat numbers: level/progress caps (1/99, 0/100) & timers (01:30)
+_CAP_RATIO_RE = re.compile(r"(?<![0-9])\d{1,3}\s*/\s*(?:10|20|30|50|60|99|100|999)(?![0-9])")
+_CLOCK_RE = re.compile(r"(?<![0-9])\d{1,2}:\d{2}(?::\d{2})?(?![0-9])")
+# Common ubiquitous game cap/placeholder values that carry no unique balance signature
+_COMMON_CAP_NUMBERS = {0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 20.0, 30.0, 50.0, 60.0, 99.0, 100.0, 999.0}
 
 
 @dataclass
@@ -77,9 +82,11 @@ class NumericForensicMatch:
 
 
 def parse_numbers_from_text(text: str) -> list[tuple[float, str]]:
-    """Extract numeric values from OCR text, normalizing k/w/万/千 suffixes."""
+    """Extract numeric values from OCR text, stripping level-cap ratios (1/99) and clock timers."""
+    cleaned = _CLOCK_RE.sub(" ", text)
+    cleaned = _CAP_RATIO_RE.sub(" ", cleaned)
     results: list[tuple[float, str]] = []
-    for match in _NUM_PATTERN.finditer(text):
+    for match in _NUM_PATTERN.finditer(cleaned):
         num_str = match.group(1).replace(",", "")
         suffix = match.group(2) or ""
         try:
@@ -96,23 +103,30 @@ def parse_numbers_from_text(text: str) -> list[tuple[float, str]]:
 
 def is_trivial_sequence(values: list[float]) -> bool:
     """
-    Filter out trivial/noisy numeric sets such as constant lists [0, 0, 0] or simple
-    1-step counters [1, 2, 3, 4] that occur naturally in almost every game UI.
+    Filter out overly simple or ubiquitous numeric sets that cause false positives:
+    - Fewer than 4 numbers (3-number sets correlate linearly far too easily by coincidence)
+    - Fewer than 3 distinct values or zero variance ([0, 0, 0, 0])
+    - Pure arithmetic progressions ([1, 2, 3, 4], [10, 20, 30, 40]) which have r=1.0 with every ladder
+    - Sets composed exclusively of ubiquitous cap/placeholder numbers ({0, 1, 2, 5, 10, 50, 99, 100})
     """
-    if len(values) < 3:
+    if len(values) < 4:
         return True
     arr = np.asarray(values, dtype=np.float64)
     if float(np.std(arr)) < 1e-6:
         return True
 
-    # Check if values are just consecutive integers like [1, 2, 3] or [1, 2, 3, 4]
-    sorted_arr = np.sort(arr)
-    diffs = np.diff(sorted_arr)
-    if np.all(np.abs(diffs - 1.0) < 1e-6) and sorted_arr[0] in {0.0, 1.0} and len(values) <= 6:
+    distinct = {round(float(v), 4) for v in values}
+    if len(distinct) < 3:
         return True
 
-    # Require at least 3 distinct values so linear regression isn't vacuously exact
-    if len(set(round(v, 4) for v in values)) < 3:
+    # Reject pure equal-step arithmetic progressions like [10, 20, 30, 40] or [1, 2, 3, 4, 5]
+    sorted_arr = np.sort(arr)
+    diffs = np.diff(sorted_arr)
+    if float(np.std(diffs)) < 1e-5 * max(1.0, float(np.mean(np.abs(diffs)))):
+        return True
+
+    # Reject sets where every single number is a generic UI cap/index placeholder
+    if all(round(float(v), 4) in _COMMON_CAP_NUMBERS for v in values):
         return True
 
     return False
@@ -162,7 +176,7 @@ def _cluster_numeric_nodes_by_distance(
                 vals.append(v)
                 raws.append(tok)
 
-        if 3 <= len(vals) <= 20 and not is_trivial_sequence(vals):
+        if 4 <= len(vals) <= 20 and not is_trivial_sequence(vals):
             sets.append(
                 NumericSet(
                     frame_idx=frame_idx,
@@ -206,7 +220,7 @@ def extract_numeric_sets(
                 for v, tok in parse_numbers_from_text(item.text):
                     vals.append(v)
                     raws.append(tok)
-            if 3 <= len(vals) <= 24 and not is_trivial_sequence(vals):
+            if 4 <= len(vals) <= 24 and not is_trivial_sequence(vals):
                 box = panel_map[pid]
                 sets.append(
                     NumericSet(

@@ -17,9 +17,18 @@ def test_parse_numbers_with_suffixes():
 
 def test_trivial_sequence_filter():
     assert is_trivial_sequence([1, 2, 3, 4]) is True
+    assert is_trivial_sequence([10, 20, 30, 40]) is True  # equal-step arithmetic ladder
     assert is_trivial_sequence([10, 10, 10, 10]) is True
-    assert is_trivial_sequence([100, 250]) is True
+    assert is_trivial_sequence([100, 250, 500]) is True  # too few (<4)
+    assert is_trivial_sequence([1, 10, 50, 99, 100]) is True  # only ubiquitous cap placeholders
     assert is_trivial_sequence([100, 250, 500, 1200]) is False
+
+
+def test_level_cap_and_clock_stripped():
+    # Level caps (1/99, 12/100) and timers (01:30) should not pollute stat sets
+    parsed = parse_numbers_from_text("Lv 1/99 HP 12/100 CD 01:30 ATK 350")
+    vals = [v for v, _ in parsed]
+    assert vals == [350.0]
 
 
 def test_linear_scaling_and_offset_detection():

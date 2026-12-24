@@ -24,6 +24,9 @@ GENERIC_GAME_TERMS = {
 
 _CLEAN_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]+")
 _PURE_NUM_RE = re.compile(r"^[0-9.%+\-/:,kKwW万千]+$")
+_SYSTEM_META_RE = re.compile(r"(?:https?://|uid[:：\s]*\d+|ver(?:sion)?\.?\s*\d+\.\d+|\d{4}[-/]\d{1,2}[-/]\d{1,2})", re.I)
+# Sort longest first so compound generic terms strip cleanly
+_SORTED_GENERIC_TERMS = sorted(GENERIC_GAME_TERMS, key=len, reverse=True)
 
 
 @dataclass
@@ -57,8 +60,16 @@ def normalize_text(text: str) -> str:
     return cleaned
 
 
-def is_meaningful_game_text(raw_text: str, min_chars: int = 8) -> bool:
-    """Keep only descriptive sentences/mechanisms, filtering short button labels and pure numbers."""
+def is_meaningful_game_text(raw_text: str, min_chars: int = 10) -> bool:
+    """
+    Keep only descriptive sentences/mechanisms, filtering:
+    - Short labels (< min_chars) and low-entropy repetitive strings
+    - Pure numbers, system metadata (UID / version / URL / date)
+    - Concatenated generic UI button/stat combinations (e.g. "确认 取消 返回 设置 背包 商店")
+    """
+    if not raw_text or _SYSTEM_META_RE.search(raw_text):
+        return False
+
     norm = normalize_text(raw_text)
     if len(norm) < min_chars:
         return False
@@ -66,10 +77,24 @@ def is_meaningful_game_text(raw_text: str, min_chars: int = 8) -> bool:
         return False
     if _PURE_NUM_RE.match(norm):
         return False
+
+    # Require enough distinct characters (rejects repetitive filler like "哈哈哈哈哈哈哈哈哈哈")
+    if len(set(norm)) < 6:
+        return False
+
     # Filter strings that are mostly numbers (e.g. "HP 1200/1200 MP 300")
     non_digit_chars = sum(1 for ch in norm if not ch.isdigit())
-    if non_digit_chars < max(5, int(len(norm) * 0.45)):
+    if non_digit_chars < max(6, int(len(norm) * 0.5)):
         return False
+
+    # Strip known generic UI boilerplate terms & digits; require real descriptive substance left
+    residual = re.sub(r"\d+", "", norm)
+    for term in _SORTED_GENERIC_TERMS:
+        if len(term) >= 2 and term in residual:
+            residual = residual.replace(term, "")
+    if len(residual) < 6:
+        return False
+
     return True
 
 

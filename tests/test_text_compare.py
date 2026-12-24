@@ -13,6 +13,11 @@ def test_generic_terms_filtered():
     assert is_meaningful_game_text("确认") is False
     assert is_meaningful_game_text("冷却时间") is False
     assert is_meaningful_game_text("HP 1200 / 1200") is False
+    # Concatenated generic UI button/stat combinations must be rejected
+    assert is_meaningful_game_text("确认 取消 返回 设置 背包 商店") is False
+    assert is_meaningful_game_text("攻击力 防御力 生命值 暴击率 冷却时间") is False
+    assert is_meaningful_game_text("UID: 1002394827") is False
+    assert is_meaningful_game_text("哈哈哈哈哈哈哈哈哈哈") is False
     assert is_meaningful_game_text("对前方扇形区域造成物理伤害并击退敌人") is True
 
 
