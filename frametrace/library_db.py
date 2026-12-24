@@ -18,11 +18,17 @@ import numpy as np
 
 from .device import cosine_similarity_matrix, resolve_backend
 from .lang_detect import LANG_LABELS, detect_language, detect_language_from_samples
-from .numeric_forensics import NumericSet, compare_numeric_pair, extract_numeric_sets
+from .numeric_forensics import NumericSet, compare_numeric_pair, extract_numeric_sets, is_trivial_sequence
 from .ocr_engine import is_ocr_available, run_ocr
 from .panel_segment import detect_ui_panels
 from .pipeline import _select_dedup_ocr_indices
-from .text_compare import TextBlock, build_text_blocks, match_text_blocks_fast
+from .text_compare import (
+    TextBlock,
+    build_text_blocks,
+    is_meaningful_game_text,
+    match_text_blocks_fast,
+    normalize_text,
+)
 from .video_io import sample_media
 from .visual_layout import encode_image_data_uri, extract_descriptors_batch
 
@@ -38,18 +44,18 @@ def normalize_game_name(name: str) -> str:
 class SearchThresholds:
     """User-tunable thresholds for local library matching and suspect report generation."""
 
-    visual_threshold: float = 0.72       # single-frame cosine similarity cutoff (0.40..0.95)
-    suspect_min_hits: int = 3            # minimum matched frames from same source to raise a suspect report
-    same_game_threshold: float = 0.78    # if game_name matches AND max_sim >= this -> treat as same game
-    text_min_score: float = 0.55
-    numeric_min_score: float = 0.88
+    visual_threshold: float = 0.62       # single-frame cosine similarity cutoff (0.40..0.95)
+    suspect_min_hits: int = 2            # minimum matched frames from same source to raise a suspect report
+    same_game_threshold: float = 0.72    # if game_name matches AND max_sim >= this -> treat as same game
+    text_min_score: float = 0.45
+    numeric_min_score: float = 0.82
 
 
 class FingerprintLibrary:
     """Local SQLite store for game visual layout vectors, numeric sets, and texts."""
 
-    def __init__(self, db_path: str | Path = _DEFAULT_DB_PATH) -> None:
-        self.db_path = Path(db_path)
+    def __init__(self, db_path: str | Path | None = _DEFAULT_DB_PATH) -> None:
+        self.db_path = Path(db_path) if db_path is not None else _DEFAULT_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir = self.db_path.parent / "thumbs"
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -250,6 +256,275 @@ class FingerprintLibrary:
             "cropped_viewport": sampled.cropped_viewport,
         }
 
+    def ingest_structured_fingerprints(
+        self,
+        game_name: str,
+        source_path: str | Path,
+        numeric_sets: list[tuple[float, list[float]]] | None = None,
+        text_entries: list[tuple[float, str]] | list[tuple[float, str, str]] | None = None,
+        media_type: str = "re_import",
+        language: str = "auto",
+        file_name: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Ingest pre-extracted numeric sets and continuous text entries (e.g. from reverse-engineering
+        tool converters or text scanners) into the same SQLite tables used by video/image ingestion.
+        """
+        path = Path(source_path)
+        clean_name = (game_name or path.stem).strip()
+        display_file_name = (file_name or path.name).strip() or clean_name
+
+        clean_nums: list[tuple[float, list[float]]] = []
+        seen_num_sigs: set[tuple[float, ...]] = set()
+        for seg_ref, vals in (numeric_sets or []):
+            floats = [float(v) for v in vals]
+            if is_trivial_sequence(floats):
+                continue
+            sig = tuple(round(v, 4) for v in sorted(floats))
+            if sig in seen_num_sigs:
+                continue
+            seen_num_sigs.add(sig)
+            clean_nums.append((float(seg_ref), floats))
+
+        clean_texts: list[tuple[float, str, str]] = []
+        seen_norms: set[str] = set()
+        for item in (text_entries or []):
+            if len(item) >= 3:
+                seg_ref, raw_text, norm_text = float(item[0]), str(item[1]).strip(), str(item[2]).strip()
+            else:
+                seg_ref, raw_text = float(item[0]), str(item[1]).strip()
+                norm_text = normalize_text(raw_text)
+            if not raw_text or not is_meaningful_game_text(raw_text):
+                continue
+            if not norm_text:
+                norm_text = normalize_text(raw_text)
+            if norm_text in seen_norms:
+                continue
+            seen_norms.add(norm_text)
+            clean_texts.append((seg_ref, raw_text, norm_text))
+
+        resolved_lang = language
+        if not resolved_lang or resolved_lang == "auto":
+            resolved_lang = detect_language_from_samples(clean_name, [t[1] for t in clean_texts])
+
+        created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO sources (game_name, game_name_norm, language, media_type, file_name, file_path, duration_sec, frame_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    normalize_game_name(clean_name),
+                    resolved_lang,
+                    media_type,
+                    display_file_name,
+                    str(path.resolve()) if path.exists() else str(path),
+                    0.0,
+                    0,
+                    created_at,
+                ),
+            )
+            source_id = int(cur.lastrowid)
+
+            if clean_nums:
+                conn.executemany(
+                    "INSERT INTO numeric_sets (source_id, timestamp_sec, values_json) VALUES (?, ?, ?)",
+                    [(source_id, seg_ref, json.dumps(vals)) for seg_ref, vals in clean_nums],
+                )
+            if clean_texts:
+                conn.executemany(
+                    "INSERT INTO text_entries (source_id, timestamp_sec, language, raw_text, norm_text) VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (source_id, seg_ref, detect_language(raw_text), raw_text, norm_text)
+                        for seg_ref, raw_text, norm_text in clean_texts
+                    ],
+                )
+            conn.commit()
+
+        return {
+            "source_id": source_id,
+            "game_name": clean_name,
+            "language": resolved_lang,
+            "media_type": media_type,
+            "frame_count": 0,
+            "numeric_sets_count": len(clean_nums),
+            "text_entries_count": len(clean_texts),
+            "cropped_viewport": False,
+        }
+
+    def search_structured_fingerprints(
+        self,
+        query_name: str,
+        numeric_sets: list[tuple[float, list[float]]] | None = None,
+        text_entries: list[tuple[float, str]] | list[tuple[float, str, str]] | None = None,
+        query_game_name: str = "",
+        query_language: str = "auto",
+        media_type: str = "re_import",
+        thresholds: SearchThresholds | None = None,
+    ) -> dict[str, Any]:
+        """
+        Match pre-extracted numeric sets and continuous text entries against ALL sources in the
+        local SQLite library (both video-analyzed sources and RE/text-imported sources).
+        """
+        t0 = time.perf_counter()
+        th = thresholds or SearchThresholds()
+
+        query_num_sets: list[NumericSet] = []
+        for idx, (seg_ref, vals) in enumerate(numeric_sets or []):
+            floats = [float(v) for v in vals]
+            if not is_trivial_sequence(floats):
+                query_num_sets.append(
+                    NumericSet(
+                        frame_idx=idx,
+                        timestamp_sec=float(seg_ref),
+                        values=floats,
+                        raw_tokens=[str(v) for v in floats],
+                        region_box=(0.0, 0.0, 1.0, 1.0),
+                    )
+                )
+
+        query_text_blocks: list[TextBlock] = []
+        for idx, item in enumerate(text_entries or []):
+            if len(item) >= 3:
+                seg_ref, raw_text, norm_text = float(item[0]), str(item[1]).strip(), str(item[2]).strip()
+            else:
+                seg_ref, raw_text = float(item[0]), str(item[1]).strip()
+                norm_text = normalize_text(raw_text)
+            if raw_text and is_meaningful_game_text(raw_text):
+                query_text_blocks.append(
+                    TextBlock(
+                        frame_idx=idx,
+                        timestamp_sec=seg_ref,
+                        raw_text=raw_text,
+                        normalized_text=norm_text or normalize_text(raw_text),
+                    )
+                )
+
+        resolved_lang = query_language
+        if not resolved_lang or resolved_lang == "auto":
+            resolved_lang = detect_language_from_samples(query_game_name or query_name, [tb.raw_text for tb in query_text_blocks])
+
+        with self._connect() as conn:
+            sources_map = {
+                int(r["id"]): dict(r)
+                for r in conn.execute("SELECT * FROM sources").fetchall()
+            }
+            lib_frame_count = int(conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0])
+            lib_num_rows = conn.execute("SELECT source_id, timestamp_sec, values_json FROM numeric_sets").fetchall()
+            lib_text_rows = conn.execute(
+                "SELECT id, source_id, timestamp_sec, language, raw_text, norm_text FROM text_entries"
+            ).fetchall()
+
+        num_hits_by_source: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if query_num_sets and lib_num_rows:
+            for qns in query_num_sets:
+                for lnr in lib_num_rows:
+                    lvals = json.loads(lnr["values_json"])
+                    res = compare_numeric_pair(qns.values, lvals)
+                    if res is None:
+                        continue
+                    _r, _rho, _m, _c, label, score = res
+                    if score >= th.numeric_min_score:
+                        sid = int(lnr["source_id"])
+                        num_hits_by_source[sid].append(
+                            {
+                                "query_ts": qns.timestamp_sec,
+                                "lib_ts": float(lnr["timestamp_sec"]),
+                                "relation_label": label,
+                                "values_query": [round(v, 2) for v in sorted(qns.values)],
+                                "values_lib": [round(v, 2) for v in sorted(lvals)],
+                                "score": score,
+                            }
+                        )
+
+        text_hits_by_source: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if query_text_blocks and lib_text_rows:
+            lib_blocks = [
+                TextBlock(
+                    frame_idx=int(r["source_id"]),
+                    timestamp_sec=float(r["timestamp_sec"]),
+                    raw_text=str(r["raw_text"]),
+                    normalized_text=str(r["norm_text"]),
+                )
+                for r in lib_text_rows
+                if resolved_lang in {"unknown", "mixed"}
+                or str(r["language"]) in {resolved_lang, "unknown", "mixed"}
+            ]
+            t_matches = match_text_blocks_fast(query_text_blocks, lib_blocks, min_score=th.text_min_score, top_k=60)
+            for tm in t_matches:
+                sid = tm.frame_idx_b
+                text_hits_by_source[sid].append(asdict(tm))
+
+        query_norm_name = normalize_game_name(query_game_name)
+        all_touched_sids = set(num_hits_by_source.keys()) | set(text_hits_by_source.keys())
+
+        suspect_reports: list[dict[str, Any]] = []
+        same_game_sources: list[dict[str, Any]] = []
+        other_matches: list[dict[str, Any]] = []
+
+        for sid in all_touched_sids:
+            src = sources_map.get(sid)
+            if not src:
+                continue
+            nhits = sorted(num_hits_by_source.get(sid, []), key=lambda x: x["score"], reverse=True)[:12]
+            thits = sorted(text_hits_by_source.get(sid, []), key=lambda x: x["combined_score"], reverse=True)[:12]
+
+            is_same_game = bool(query_norm_name and query_norm_name == src["game_name_norm"])
+            is_suspect = (not is_same_game) and (len(nhits) >= 1 or len(thits) >= 1)
+
+            entry = {
+                "source_id": sid,
+                "game_name": src["game_name"],
+                "language": src["language"],
+                "file_name": src["file_name"],
+                "file_path": src["file_path"],
+                "relation": "same_game" if is_same_game else ("suspect" if is_suspect else "weak_hit"),
+                "visual_hit_count": 0,
+                "visual_hit_ratio": 0.0,
+                "max_visual_sim": 0.0,
+                "avg_visual_sim": 0.0,
+                "numeric_hit_count": len(nhits),
+                "text_hit_count": len(thits),
+                "preview_pairs": [],
+                "numeric_hits": nhits,
+                "text_hits": thits,
+            }
+
+            if is_same_game:
+                same_game_sources.append(entry)
+            elif is_suspect:
+                suspect_reports.append(entry)
+            else:
+                other_matches.append(entry)
+
+        suspect_reports.sort(key=lambda s: (s["numeric_hit_count"] + s["text_hit_count"], s["numeric_hit_count"]), reverse=True)
+        same_game_sources.sort(key=lambda s: (s["numeric_hit_count"] + s["text_hit_count"]), reverse=True)
+
+        elapsed = round(time.perf_counter() - t0, 2)
+        return {
+            "meta": {
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "elapsed_sec": elapsed,
+                "backend": "CPU (structured)",
+                "library_sources_total": len(sources_map),
+                "library_frames_total": lib_frame_count,
+            },
+            "query": {
+                "file_name": query_name,
+                "game_name": query_game_name,
+                "language": resolved_lang,
+                "media_type": media_type,
+                "sampled_frames": 0,
+                "cropped_viewport": False,
+            },
+            "thresholds": asdict(th),
+            "suspect_reports": suspect_reports,
+            "same_game_sources": same_game_sources,
+            "other_matches": other_matches,
+        }
+
     def search_media(
         self,
         media_path: str | Path,
@@ -420,18 +695,26 @@ class FingerprintLibrary:
             avg_sim = round(float(np.mean([h["similarity"] for h in vhits])), 4) if vhits else 0.0
             hit_ratio = round(len(vhits) / max(1, len(sampled.frames)), 4)
 
+            is_non_visual_source = int(src["frame_count"]) == 0
+
             # Same-game rule: exact same normalized game name AND high visual similarity
+            # (or numeric/text corroboration when the library source has no visual frames)
             is_same_game = bool(
                 query_norm_name
                 and query_norm_name == src["game_name_norm"]
-                and max_sim >= th.same_game_threshold
+                and (
+                    max_sim >= th.same_game_threshold
+                    or (is_non_visual_source and (len(nhits) >= 1 or len(thits) >= 1))
+                )
             )
 
-            # Suspect rule: enough frames hit the same source (or visual + numeric/text corroboration)
+            # Suspect rule: enough frames hit the same source (or visual + numeric/text corroboration,
+            # or direct numeric/text hit against a non-visual RE/text source in the library)
             effective_min_hits = 1 if sampled.media_type == "image" else th.suspect_min_hits
             is_suspect = (not is_same_game) and (
                 len(vhits) >= effective_min_hits
                 or (len(vhits) >= 1 and (len(nhits) >= 1 or len(thits) >= 1))
+                or (is_non_visual_source and (len(nhits) >= 1 or len(thits) >= 1))
             )
 
             # Attach inline preview images for top 5 visual hits
@@ -478,7 +761,10 @@ class FingerprintLibrary:
             else:
                 other_matches.append(entry)
 
-        suspect_reports.sort(key=lambda s: (s["visual_hit_count"], s["max_visual_sim"]), reverse=True)
+        suspect_reports.sort(
+            key=lambda s: (s["visual_hit_count"], s["numeric_hit_count"] + s["text_hit_count"], s["max_visual_sim"]),
+            reverse=True,
+        )
         same_game_sources.sort(key=lambda s: s["max_visual_sim"], reverse=True)
         other_matches.sort(key=lambda s: s["max_visual_sim"], reverse=True)
 

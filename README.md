@@ -1,59 +1,95 @@
 # FrameTrace
 
-面向游戏创作者与分析人员的**轻量级视频对照检片台**：输入两段游戏实机录屏，不依赖大模型、不做武断定罪，通过三条轻量通道提取可核查的客观线索，生成**可疑点合集**与可离线分享的 HTML 检片报告。
+[中文说明](#中文说明) | [English](#english)
 
-## 核心能力（V1 原型）
+---
 
-1. **视觉分布与静态 UI 骨架（抗换画风）**
-   - 通过帧间时间方差分离“动态背景”与“静态 HUD/UI 掩膜”，避免 3D 场景特效干扰。
-   - 提取 8×8 空间网格结构分布特征（边缘方向 + 结构梯度），即使整体换色调或换美术风格，仍能捕捉高重合的界面布局与控件位置。
-2. **数值集合（Stat Set）线性关系法证**
-   - 先通过轻量 OpenCV 轮廓矩形检测切分 UI 面板/卡片容器，按面板归组 OCR 数字（防止顶部货币栏与属性弹窗串台，未框选的散落 HUD 回退距离聚类）。
-   - 借鉴数据法证中的**线性变换不变性**（Z-Score 标准化 + Pearson 相关系数 + 差分比例 + Spearman 秩相关），即使数值整体乘以常数、平移加减（`y = m·x + b`）或小幅微调，仍能识别同屏数值组的结构重合。
-3. **长句文案容错查重（无拆包）**
-   - 复用同一次 OCR 与面板分块结果，同一面板内独立合并多行长句（避免相邻卡片文字串行），自动过滤短按钮词与高频通用词，对技能说明、引导文案做字符 n-gram 容错比对。
-4. **光学检片台界面**
-   - 中性校色深灰底色（`#1E2024`），钴蓝（作品 A）与琥珀黄（作品 B）双通道标示，刻意避开红绿灯式主观审判色。
-   - 支持**并排对照 / 卷帘拉杆 / 半透明 UI 骨架叠印**三种检查模式，以及双轨对齐时间轴与单文件离线 HTML 导出。
+## 中文说明
 
-## 快速开始
+> **免责声明与项目现状**  
+> 本工具目前仍处于**早期实验原型阶段**，各项算法与交互都还在持续打磨中。它**不构成任何商业鉴定标准，更不具备任何法律效力**——只是想做一个轻量的尝试，帮创作者和研究者从公开视频、截图或明文素材里，找出那些“过于相似”的作品线索，作为人工复核的客观参考。
 
-### 1. 双击打开原生桌面软件（推荐）
+### 软件是做什么的？
 
-直接双击根目录下的 **`FrameTrace.cmd`**，或在终端运行：
+**FrameTrace** 是一个不依赖大模型的本地轻量对照检片台，面向游戏实机录屏、界面截图与非加密文本，提供以下几块功能：
+
+1. **双素材精比检片台（1 对 1）**：拖入两份视频或图片（支持视频 vs 视频、图片 vs 视频、图片 vs 图片），从 **8×8 空间视觉分布**、**静态 UI 骨架**、**数值线性变换关系（如整体 ×10 或平移缩放）** 和 **长句行文重合高亮** 四个维度提取可疑点，支持并排、卷帘拉杆和半透明骨架叠印查看，并导出单文件离线 HTML 报告与截图。
+2. **本地指纹库匹配搜索（1 对 N）**：将已知作品的视觉向量、数值组与文案存入本地 SQLite，新素材进来时快速检索全库；若多个高相似片段指向同一个库内来源，自动聚合生成**嫌疑报告**（手动输入同名且画面高相似则自动识别为同一游戏，不计入嫌疑）。
+3. **非加密明文文本寻找器（菜单栏 → 工具）**：只读扫描目录中的 JSON / CSV / XML / Lua / TXT 等非加密文本，通过 3-gram 倒排索引查找行文高度一致的片段并支持导出 HTML / CSV / JSON。
+4. **实验性逆向文本/数值转换脚本（`tools/`）**：支持将部分外部工具导出的伪代码或脚本（zword / radare2 / C 伪代码 / Il2Cpp 等）提取为数值组与连续文案并入本地库。
+
+### 主要参数说明
+
+所有核心阈值都可以在界面或配置中按需微调（当前默认参数已调得偏宽松，方便优先捞出候选线索；如误报偏多可适当调高）：
+
+| 参数 | 默认值 | 作用说明 |
+| :--- | :--- | :--- |
+| **抽帧间隔** (`sample_interval_sec`) | `1.5 秒` | 视频采样步长。越小越精细但耗时增加；长视频建议调大到 `2.5 秒`。 |
+| **自动脱壳** (`auto_crop_window`) | `开启` | 针对“游戏窗口 + 背后桌面/任务栏”的录屏，自动检测并裁切出游戏画面区域（不处理频繁切窗场景）。 |
+| **单帧相似度阈值** (`visual_threshold`) | `0.62` | 本地库 1 对 N 检索时，单帧 8×8 空间结构余弦相似度达到该值才计为一次有效命中。调低更敏感，调高更严格。 |
+| **嫌疑聚合命中数** (`suspect_min_hits`) | `2 帧` | 当查询素材有 ≥ 该数量的帧命中同一个库内视频源时，自动为其生成一份「嫌疑报告」。 |
+| **同游戏判定阈值** (`same_game_threshold`) | `0.72` | 若手动输入的游戏名与库内来源完全一致，且最高视觉相似度达到该阈值，则判定为「同一游戏」而非抄袭嫌疑。 |
+| **数值关系阈值** (`numeric_min_score`) | `0.82` | 数值组线性缩放 / 相关性的最低判定分，已自动过滤 `1/99` 类等级上限、等差阶梯与过少数字。 |
+| **文本重合阈值** (`text_min_score`) | `0.45` | 长句文案 n-gram + 序列匹配综合相似度门槛，已自动过滤通用按钮词与系统元信息。 |
+| **计算路径** (`device`) | `auto` | `auto` 优先使用 CUDA，无 CUDA 运行时自动回退至纯 CPU 路径；也可手动指定 `cpu` 或 `cuda`。 |
+
+### 快速启动
 
 ```powershell
+# 安装依赖
+pip install -r requirements.txt
+
+# 启动原生桌面软件（Windows 也可直接双击 FrameTrace.cmd）
 python launch.py
+
+# 命令行模式直接比对并输出到指定目录
+python launch.py --cli media_a.mp4 media_b.mp4 --out-dir ./output/demo --device auto
 ```
 
-* 支持 **视频 vs 视频**、**图片 vs 视频**、**图片 vs 图片**（支持中文路径拖放）。
-* 支持自由指定**输出目录**，分析完成后自动导出 `frametrace_report.html`（离线交互检片报告）、`findings_summary.json` 以及 `evidence/*.jpg` 叠印证据图。
-* 也支持点击界面中的「运行内置换皮样例」一键体验。
+---
 
-### 2. 命令行模式 / Web 模式
+## English
+
+> **Disclaimer & Project Status**  
+> FrameTrace is an **early-stage experimental prototype** that still needs considerable refinement. It has **no guaranteed practical utility and carries zero legal validity or evidentiary weight**—it is simply an exploratory attempt to surface overly similar works from gameplay footage, screenshots, or plaintext assets as an informal reference for human review.
+
+### What It Does
+
+**FrameTrace** is a lightweight, local-first comparison workbench (no LLMs required) for gameplay videos, screenshots, and unencrypted game text:
+
+1. **1-to-1 Optical Light-Table Comparator**: Drop in any pair of videos or images (video vs. video, image vs. video, image vs. image). Extracts objective overlap clues across **8×8 spatial visual distribution**, **static UI edge skeletons**, **linear-transformation-invariant numeric sets** (catching uniform scaling/offset like `y = 10x + 50`), and **contiguous-overlap text highlighting**. Supports Side-by-Side, Wipe Curtain, and Onion-Skin Skeleton Overlay views plus standalone offline HTML report export.
+2. **1-to-N Local SQLite Fingerprint Library**: Index reference games locally and search new footage against the library. When multiple high-similarity hits cluster on the same indexed source, FrameTrace aggregates them into a **Suspect Report** (sources with the exact same manually entered game name and high visual similarity are recognized as the same game).
+3. **Unencrypted Plaintext Text Finder (`Tools` Menu)**: Read-only scanner for plaintext JSON / CSV / XML / Lua / TXT files using a fast 3-gram inverted index, with inline overlap highlighting and HTML / CSV / JSON export.
+4. **Experimental Converters (`tools/`)**: Optional CLI helpers to extract numeric sets and continuous prose from external decompiler/disassembler exports into the same local SQLite library.
+
+### Key Parameters
+
+Default thresholds are intentionally set slightly permissive to make surfacing candidates easier; raise them if you see too many false positives:
+
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| **Sample Interval** (`sample_interval_sec`) | `1.5s` | Video sampling stride. Lower is finer but slower; use `2.5s` for longer recordings. |
+| **Auto Window Crop** (`auto_crop_window`) | `Enabled` | Detects and crops an embedded game window out of a desktop/taskbar recording (assumes a steady window, not rapid window switching). |
+| **Frame Similarity Threshold** (`visual_threshold`) | `0.62` | Minimum 8×8 spatial layout cosine similarity for a frame to count as a hit in 1-to-N library search. |
+| **Suspect Min Hits** (`suspect_min_hits`) | `2` | Minimum matched frames pointing to the same indexed source before aggregating a Suspect Report. |
+| **Same-Game Threshold** (`same_game_threshold`) | `0.72` | If the manually entered game title matches an indexed source AND peak visual similarity meets this cutoff, it is classified as the same game. |
+| **Numeric Match Threshold** (`numeric_min_score`) | `0.82` | Minimum linear/rank correlation score for stat sets (trivial ladders, `<4` numbers, and `1/99` caps are filtered out). |
+| **Text Match Threshold** (`text_min_score`) | `0.45` | Minimum combined n-gram + sequence similarity for descriptive text blocks (generic UI buttons & metadata are filtered out). |
+| **Compute Device** (`device`) | `auto` | Uses CUDA when available, otherwise falls back seamlessly to CPU (`cpu` / `cuda` can also be forced). |
+
+### Quick Start
 
 ```powershell
-# 命令行直接比对并输出到指定目录
-python launch.py --cli media_a.png media_b.mp4 --out-dir ./my_report --device auto
+pip install -r requirements.txt
 
-# 如需浏览器版本地检片台
-python launch.py --web
+# Launch native PyQt5 desktop app (or double-click FrameTrace.cmd on Windows)
+python launch.py
+
+# Headless CLI mode
+python launch.py --cli media_a.mp4 media_b.mp4 --out-dir ./output/demo --device auto
 ```
 
-## GPU / CPU 双路径说明
-
-- `--device auto`（默认）：自动检测 `torch.cuda.is_available()` 与 `onnxruntime` GPU 提供程序；有 CUDA 环境时自动走 GPU 矩阵加速，否则无缝回退到 CPU 路径。
-- `--device cpu`：强制走纯 CPU 路径（OpenCV + NumPy + RapidOCR ONNX），适合无独显环境或后续打包为绿色桌面软件。
-- `--device cuda`：强制要求 CUDA 加速（若当前 PyTorch 为 CPU 版会明确提示）。
-
-如需在有 NVIDIA 独显的机器上启用完整 CUDA 加速：
-
-```powershell
-pip install torch --index-url https://download.pytorch.org/whl/cu124
-pip install onnxruntime-gpu
-```
-
-## 运行测试
+### Tests
 
 ```powershell
 python -m pytest -v

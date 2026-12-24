@@ -205,7 +205,7 @@ def analyze_videos(
         res_b.static_ui_mask,
         backend=backend,
         top_k=cfg.top_k_visual,
-        min_score=0.42,
+        min_score=0.35,
     )
 
     # 3. Unified OCR pass with visual-descriptor deduplication
@@ -254,8 +254,8 @@ def analyze_videos(
             notify(0.58 + 0.27 * (done_ocr / total_ocr), f"OCR 提取数值与文案 ({done_ocr}/{total_ocr})")
 
         notify(0.87, "执行数值线性关系法证与长句容错查重...")
-        numeric_matches = match_numeric_sets(num_sets_a, num_sets_b, min_score=0.85, top_k=12)
-        text_matches = match_text_blocks(text_blocks_a, text_blocks_b, min_score=0.45, top_k=12)
+        numeric_matches = match_numeric_sets(num_sets_a, num_sets_b, min_score=0.80, top_k=12)
+        text_matches = match_text_blocks(text_blocks_a, text_blocks_b, min_score=0.40, top_k=12)
 
     # 4. Fuse all 3 channels into unified Findings
     notify(0.92, "合成双片叠印图与可疑点合集...")
