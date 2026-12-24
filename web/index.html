@@ -1,0 +1,1215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FrameTrace 光学检片台</title>
+  <!-- FRAMETRACE_REPORT_INJECTION -->
+  <style>
+    :root {
+      --canvas-bench: #1E2024;
+      --panel-surface: #26292F;
+      --panel-inset: #191B1F;
+      --rule-hairline: #383C45;
+      --ink-primary: #E6E8EC;
+      --ink-secondary: #9BA1AE;
+      --ink-muted: #6E7480;
+      --channel-ref: #4E8DF5;
+      --channel-ref-dim: rgba(78, 141, 245, 0.16);
+      --channel-target: #E5A93C;
+      --channel-target-dim: rgba(229, 169, 60, 0.16);
+      --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--canvas-bench);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    .app-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top studio bar */
+    .bench-bar {
+      height: 52px;
+      padding: 0 20px;
+      background: var(--panel-surface);
+      border-bottom: 1px solid var(--rule-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      color: var(--ink-secondary);
+      font-size: 13px;
+    }
+
+    .bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .backend-pill {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      padding: 4px 10px;
+      border: 1px solid var(--rule-hairline);
+      background: var(--panel-inset);
+    }
+
+    .btn {
+      padding: 6px 14px;
+      border: 1px solid var(--rule-hairline);
+      background: var(--panel-inset);
+      color: var(--ink-primary);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--ink-secondary);
+      background: #2C3038;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--channel-ref);
+      border-color: var(--channel-ref);
+      color: #FFFFFF;
+      font-weight: 500;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #3F7EE6;
+      border-color: #3F7EE6;
+    }
+
+    .hidden { display: none !important; }
+
+    /* Intake view */
+    .intake-wrap {
+      max-width: 980px;
+      width: 100%;
+      margin: 44px auto;
+      padding: 0 24px;
+    }
+
+    .intake-header {
+      margin-bottom: 28px;
+      max-width: 68ch;
+    }
+
+    .intake-header h1 {
+      margin: 0 0 8px 0;
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .intake-header p {
+      margin: 0;
+      color: var(--ink-secondary);
+    }
+
+    .drop-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      margin-bottom: 20px;
+    }
+
+    .drop-slot {
+      background: var(--panel-surface);
+      border: 1px solid var(--rule-hairline);
+      border-top-width: 3px;
+      padding: 24px 20px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .drop-slot.ref-a { border-top-color: var(--channel-ref); }
+    .drop-slot.target-b { border-top-color: var(--channel-target); }
+
+    .drop-slot.drag-over {
+      background: #2D3139;
+    }
+
+    .slot-title {
+      font-weight: 600;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .channel-swatch {
+      width: 10px;
+      height: 10px;
+      display: inline-block;
+    }
+
+    .swatch-a { background: var(--channel-ref); }
+    .swatch-b { background: var(--channel-target); }
+
+    .slot-hint {
+      color: var(--ink-secondary);
+      font-size: 13px;
+    }
+
+    .slot-file {
+      margin-top: 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-primary);
+      padding: 6px 8px;
+      background: var(--panel-inset);
+      border: 1px solid var(--rule-hairline);
+      word-break: break-all;
+    }
+
+    .intake-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 18px;
+      background: var(--panel-surface);
+      border: 1px solid var(--rule-hairline);
+    }
+
+    .control-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .control-field {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--ink-secondary);
+      font-size: 13px;
+    }
+
+    .control-field select {
+      background: var(--panel-inset);
+      border: 1px solid var(--rule-hairline);
+      padding: 4px 8px;
+      color: var(--ink-primary);
+    }
+
+    .progress-strip {
+      margin-top: 18px;
+      padding: 14px 18px;
+      background: var(--panel-surface);
+      border: 1px solid var(--rule-hairline);
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      font-size: 13px;
+    }
+
+    .progress-track {
+      height: 6px;
+      background: var(--panel-inset);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--channel-ref);
+      transition: width 0.2s linear;
+    }
+
+    /* Light-Table Workspace */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 390px;
+      min-height: calc(100vh - 52px);
+    }
+
+    .stage-col {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--rule-hairline);
+      min-width: 0;
+    }
+
+    .stage-toolbar {
+      padding: 10px 18px;
+      background: var(--panel-surface);
+      border-bottom: 1px solid var(--rule-hairline);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .mode-tabs {
+      display: inline-flex;
+      border: 1px solid var(--rule-hairline);
+      background: var(--panel-inset);
+    }
+
+    .mode-tab {
+      border: none;
+      background: transparent;
+      padding: 5px 12px;
+      color: var(--ink-secondary);
+      cursor: pointer;
+    }
+
+    .mode-tab.active {
+      background: var(--panel-surface);
+      color: var(--ink-primary);
+      font-weight: 500;
+    }
+
+    .pair-readout {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      display: flex;
+      gap: 14px;
+      align-items: center;
+    }
+
+    .readout-a { color: var(--channel-ref); }
+    .readout-b { color: var(--channel-target); }
+
+    /* Optical Comparator Viewport */
+    .viewport-wrap {
+      flex: 1;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: var(--canvas-bench);
+      min-height: 360px;
+    }
+
+    .comparator-frame {
+      width: 100%;
+      max-width: 920px;
+      position: relative;
+      background: var(--panel-inset);
+      border: 1px solid var(--rule-hairline);
+      overflow: hidden;
+    }
+
+    .side-by-side {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2px;
+      background: var(--rule-hairline);
+    }
+
+    .pane-box {
+      position: relative;
+      background: #121417;
+    }
+
+    .pane-box img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .pane-tag {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      padding: 2px 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: rgba(25, 27, 31, 0.86);
+      border-left: 3px solid var(--channel-ref);
+    }
+
+    .pane-tag.tag-b {
+      border-left-color: var(--channel-target);
+    }
+
+    /* Wipe Curtain Comparator */
+    .wipe-stage {
+      position: relative;
+      width: 100%;
+      user-select: none;
+      cursor: ew-resize;
+      background: #121417;
+    }
+
+    .wipe-stage img.base-img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .wipe-top {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+
+    .wipe-top img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .wipe-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #FFFFFF;
+      pointer-events: none;
+    }
+
+    .wipe-knob {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 28px;
+      height: 28px;
+      background: var(--panel-surface);
+      border: 1px solid #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+
+    .overlay-stage img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .overlay-legend {
+      width: 100%;
+      max-width: 920px;
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .legend-items {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch-overlap { background: #F5F8FC; }
+
+    /* Dual-Track Aligned Timeline */
+    .timeline-panel {
+      background: var(--panel-surface);
+      border-top: 1px solid var(--rule-hairline);
+      padding: 12px 18px 16px 18px;
+    }
+
+    .timeline-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-secondary);
+      margin-bottom: 8px;
+    }
+
+    .timeline-svg {
+      width: 100%;
+      height: 82px;
+      display: block;
+      background: var(--panel-inset);
+      border: 1px solid var(--rule-hairline);
+    }
+
+    /* Right Drawer: Findings & Forensics */
+    .drawer-col {
+      background: var(--panel-surface);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .overview-strip {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--rule-hairline);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .metric-cell {
+      background: var(--panel-inset);
+      border: 1px solid var(--rule-hairline);
+      padding: 8px 10px;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--ink-secondary);
+      margin-top: 2px;
+    }
+
+    .filter-bar {
+      display: flex;
+      border-bottom: 1px solid var(--rule-hairline);
+      padding: 0 12px;
+      gap: 4px;
+    }
+
+    .filter-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 9px 10px;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      font-size: 13px;
+    }
+
+    .filter-btn.active {
+      color: var(--ink-primary);
+      border-bottom-color: var(--channel-ref);
+      font-weight: 500;
+    }
+
+    .findings-list {
+      flex: 1;
+      overflow-y: auto;
+      max-height: 360px;
+      border-bottom: 1px solid var(--rule-hairline);
+    }
+
+    .finding-row {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--rule-hairline);
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      background: transparent;
+      border-left: 3px solid transparent;
+      border-right: none;
+      border-top: none;
+      display: block;
+    }
+
+    .finding-row:hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .finding-row.active {
+      background: var(--panel-inset);
+      border-left-color: var(--channel-ref);
+    }
+
+    .finding-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 4px;
+    }
+
+    .finding-ts {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .finding-score {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .finding-summary {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      margin-bottom: 6px;
+    }
+
+    .channel-tags {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .ch-tag {
+      font-size: 11px;
+      padding: 1px 6px;
+      border: 1px solid var(--rule-hairline);
+      color: var(--ink-secondary);
+    }
+
+    .ch-tag.visual { border-color: var(--channel-ref); color: #9EC0FA; }
+    .ch-tag.numeric { border-color: var(--channel-target); color: #F2CE85; }
+    .ch-tag.text { border-color: #7D8799; color: var(--ink-primary); }
+
+    /* Detail Inspector */
+    .detail-box {
+      padding: 14px 16px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .detail-heading {
+      font-size: 13px;
+      font-weight: 600;
+      margin: 0 0 8px 0;
+    }
+
+    .clue-block {
+      background: var(--panel-inset);
+      border: 1px solid var(--rule-hairline);
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      font-size: 12px;
+    }
+
+    .clue-rel {
+      font-weight: 600;
+      color: var(--channel-target);
+      margin-bottom: 6px;
+    }
+
+    .mono-row {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      margin: 3px 0;
+      word-break: break-all;
+    }
+
+    .text-quote {
+      padding: 6px 8px;
+      background: var(--panel-surface);
+      border-left: 2px solid var(--channel-ref);
+      margin: 5px 0;
+      font-size: 12px;
+    }
+
+    .text-quote.quote-b {
+      border-left-color: var(--channel-target);
+    }
+
+    .empty-note {
+      padding: 24px 16px;
+      color: var(--ink-secondary);
+      font-size: 13px;
+    }
+
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr; }
+      .stage-col { border-right: none; border-bottom: 1px solid var(--rule-hairline); }
+      .drop-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="bench-bar">
+      <div class="brand-group">
+        <span class="brand-title">FrameTrace</span>
+        <span class="brand-sub" id="barSubtitle">游戏视频视觉分布、UI 骨架与数值文案对照台</span>
+      </div>
+      <div class="bar-actions">
+        <span class="backend-pill" id="backendPill">探测计算设备...</span>
+        <button class="btn hidden" id="btnExport">导出离线报告</button>
+        <button class="btn hidden" id="btnReset">新建比对</button>
+      </div>
+    </header>
+
+    <!-- Intake View -->
+    <main class="intake-wrap" id="intakeView">
+      <div class="intake-header">
+        <h1>放入两段游戏实机视频，提取客观重合线索</h1>
+        <p>工具不替代人工判断，仅从空间视觉分布、静态 UI 骨架、数值线性缩放关系与长句文案四个轻量维度，为你整理可供复核的可疑点合集。</p>
+      </div>
+
+      <div class="drop-grid">
+        <div class="drop-slot ref-a" id="dropA" tabindex="0">
+          <div class="slot-title"><span class="channel-swatch swatch-a"></span>参考视频 A（原作品 / 基准）</div>
+          <div class="slot-hint">拖入 MP4 / MOV / MKV 视频，或点击选择文件</div>
+          <div class="slot-file hidden" id="fileLabelA"></div>
+          <input type="file" id="inputA" accept="video/*" class="hidden" />
+        </div>
+
+        <div class="drop-slot target-b" id="dropB" tabindex="0">
+          <div class="slot-title"><span class="channel-swatch swatch-b"></span>对照视频 B（待比对目标）</div>
+          <div class="slot-hint">拖入 MP4 / MOV / MKV 视频，或点击选择文件</div>
+          <div class="slot-file hidden" id="fileLabelB"></div>
+          <input type="file" id="inputB" accept="video/*" class="hidden" />
+        </div>
+      </div>
+
+      <div class="intake-controls">
+        <div class="control-row">
+          <label class="control-field">
+            计算路径
+            <select id="selectDevice">
+              <option value="auto" selected>自动（优先 GPU，无 CUDA 回退 CPU）</option>
+              <option value="cpu">强制 CPU 兼容路径</option>
+              <option value="cuda">优先 CUDA</option>
+            </select>
+          </label>
+          <label class="control-field">
+            抽帧间隔
+            <select id="selectInterval">
+              <option value="1.0">精细（1.0 秒）</option>
+              <option value="1.5" selected>均衡（1.5 秒）</option>
+              <option value="2.5">快速（2.5 秒）</option>
+            </select>
+          </label>
+          <label class="control-field">
+            <input type="checkbox" id="checkOcr" checked />
+            启用数值法证与文案查重（OCR）
+          </label>
+        </div>
+
+        <div class="control-row">
+          <button class="btn" id="btnDemo">运行内置换皮样例</button>
+          <button class="btn btn-primary" id="btnStart" disabled>开始分析</button>
+        </div>
+      </div>
+
+      <div class="progress-strip hidden" id="progressBox">
+        <div class="progress-meta">
+          <span id="progressMsg">准备中...</span>
+          <span id="progressPct" style="font-family: var(--font-mono);">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Optical Light-Table Workspace -->
+    <section class="workspace hidden" id="workspaceView">
+      <div class="stage-col">
+        <div class="stage-toolbar">
+          <div class="mode-tabs" role="tablist">
+            <button class="mode-tab active" data-mode="overlay">半透明骨架叠印</button>
+            <button class="mode-tab" data-mode="wipe">卷帘拉杆</button>
+            <button class="mode-tab" data-mode="side">并排对照</button>
+          </div>
+          <div class="pair-readout">
+            <span class="readout-a" id="readoutA">A 00:00</span>
+            <span style="color: var(--ink-muted);">vs</span>
+            <span class="readout-b" id="readoutB">B 00:00</span>
+          </div>
+        </div>
+
+        <div class="viewport-wrap">
+          <div class="comparator-frame" id="comparatorFrame">
+            <!-- Overlay Mode -->
+            <div class="overlay-stage" id="modeOverlay">
+              <img id="imgOverlay" alt="UI 骨架叠印对比" />
+            </div>
+
+            <!-- Wipe Mode -->
+            <div class="wipe-stage hidden" id="modeWipe">
+              <img class="base-img" id="imgWipeB" alt="对照视频 B" />
+              <div class="wipe-top" id="wipeTop" style="clip-path: inset(0 50% 0 0);">
+                <img id="imgWipeA" alt="参考视频 A" />
+              </div>
+              <div class="wipe-handle" id="wipeHandle" style="left: 50%;">
+                <div class="wipe-knob">↔</div>
+              </div>
+              <span class="pane-tag" style="left: 8px;">A</span>
+              <span class="pane-tag tag-b" style="left: auto; right: 8px;">B</span>
+            </div>
+
+            <!-- Side-by-Side Mode -->
+            <div class="side-by-side hidden" id="modeSide">
+              <div class="pane-box">
+                <img id="imgSideA" alt="参考视频 A" />
+                <span class="pane-tag" id="sideTagA">作品 A</span>
+              </div>
+              <div class="pane-box">
+                <img id="imgSideB" alt="对照视频 B" />
+                <span class="pane-tag tag-b" id="sideTagB">作品 B</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="overlay-legend">
+            <div class="legend-items">
+              <span class="legend-item"><span class="channel-swatch swatch-a"></span>作品 A 轮廓</span>
+              <span class="legend-item"><span class="channel-swatch swatch-b"></span>作品 B 轮廓</span>
+              <span class="legend-item"><span class="channel-swatch swatch-overlap"></span>直接重合边缘</span>
+            </div>
+            <span id="activeSummaryText">点击右侧线索或下方时间轴切换定格画面</span>
+          </div>
+        </div>
+
+        <div class="timeline-panel">
+          <div class="timeline-header">
+            <span id="tlLabelA" style="color: var(--channel-ref);">A 轨</span>
+            <span>双轨对齐时间轴（点击标记跳转）</span>
+            <span id="tlLabelB" style="color: var(--channel-target);">B 轨</span>
+          </div>
+          <svg class="timeline-svg" id="timelineSvg" viewBox="0 0 800 82" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
+
+      <aside class="drawer-col">
+        <div class="overview-strip">
+          <div class="metric-cell">
+            <div class="metric-val" id="statTotal">0</div>
+            <div class="metric-label">可疑线索</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val" id="statHud">0%</div>
+            <div class="metric-label">静态 HUD 重合</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val" id="statMulti">0</div>
+            <div class="metric-label">多维共振点</div>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <button class="filter-btn active" data-filter="all">全部</button>
+          <button class="filter-btn" data-filter="visual">视觉分布</button>
+          <button class="filter-btn" data-filter="numeric">数值关系</button>
+          <button class="filter-btn" data-filter="text">文案查重</button>
+        </div>
+
+        <div class="findings-list" id="findingsList"></div>
+
+        <div class="detail-box" id="detailBox">
+          <div class="empty-note">选择一条线索查看详细数值线性公式与文案对照。</div>
+        </div>
+      </aside>
+    </section>
+  </div>
+
+  <script>
+    const state = {
+      fileA: null,
+      fileB: null,
+      jobId: null,
+      report: null,
+      filter: "all",
+      mode: "overlay",
+      activeId: null,
+      wipePct: 50,
+    };
+
+    const el = (id) => document.getElementById(id);
+
+    function wireDropSlot(slotId, inputId, labelId, key) {
+      const slot = el(slotId);
+      const input = el(inputId);
+      const label = el(labelId);
+
+      const assign = (file) => {
+        if (!file) return;
+        state[key] = file;
+        label.textContent = `${file.name} (${(file.size / 1048576).toFixed(1)} MB)`;
+        label.classList.remove("hidden");
+        el("btnStart").disabled = !(state.fileA && state.fileB);
+      };
+
+      slot.addEventListener("click", () => input.click());
+      input.addEventListener("change", () => assign(input.files[0]));
+      slot.addEventListener("dragover", (e) => { e.preventDefault(); slot.classList.add("drag-over"); });
+      slot.addEventListener("dragleave", () => slot.classList.remove("drag-over"));
+      slot.addEventListener("drop", (e) => {
+        e.preventDefault();
+        slot.classList.remove("drag-over");
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) assign(e.dataTransfer.files[0]);
+      });
+    }
+
+    async function fetchHealth() {
+      if (window.__FRAMETRACE_REPORT__) return;
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        if (data.backend) {
+          el("backendPill").textContent = data.backend.device_name;
+        }
+      } catch {
+        el("backendPill").textContent = "离线报告模式";
+      }
+    }
+
+    function setProgress(pct, msg) {
+      el("progressBox").classList.remove("hidden");
+      el("progressMsg").textContent = msg;
+      const p = Math.round(pct * 100);
+      el("progressPct").textContent = `${p}%`;
+      el("progressFill").style.width = `${p}%`;
+    }
+
+    async function pollJob(jobId) {
+      state.jobId = jobId;
+      while (true) {
+        const res = await fetch(`/api/jobs/${jobId}`);
+        const data = await res.json();
+        setProgress(data.progress || 0, data.message || "处理中...");
+        if (data.status === "done" && data.result) {
+          openReport(data.result);
+          return;
+        }
+        if (data.status === "error") {
+          setProgress(0, data.message || "分析失败");
+          el("btnStart").disabled = false;
+          el("btnDemo").disabled = false;
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 450));
+      }
+    }
+
+    async function startAnalysis() {
+      if (!state.fileA || !state.fileB) return;
+      el("btnStart").disabled = true;
+      el("btnDemo").disabled = true;
+      setProgress(0.02, "正在上传视频至本地检片台...");
+
+      const fd = new FormData();
+      fd.append("video_a", state.fileA);
+      fd.append("video_b", state.fileB);
+      fd.append("device", el("selectDevice").value);
+      fd.append("sample_interval", el("selectInterval").value);
+      fd.append("enable_ocr", el("checkOcr").checked ? "true" : "false");
+
+      const res = await fetch("/api/analyze", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setProgress(0, data.error || "提交失败");
+        el("btnStart").disabled = false;
+        el("btnDemo").disabled = false;
+        return;
+      }
+      await pollJob(data.job_id);
+    }
+
+    async function runDemo() {
+      el("btnStart").disabled = true;
+      el("btnDemo").disabled = true;
+      setProgress(0.02, "正在生成两段换皮演示视频...");
+      const dev = encodeURIComponent(el("selectDevice").value);
+      const res = await fetch(`/api/demo?device=${dev}`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setProgress(0, data.error || "演示任务启动失败");
+        el("btnDemo").disabled = false;
+        return;
+      }
+      await pollJob(data.job_id);
+    }
+
+    function openReport(report) {
+      state.report = report;
+      el("intakeView").classList.add("hidden");
+      el("workspaceView").classList.remove("hidden");
+
+      const isStandalone = Boolean(window.__FRAMETRACE_REPORT__);
+      if (!isStandalone && state.jobId) {
+        el("btnExport").classList.remove("hidden");
+        el("btnReset").classList.remove("hidden");
+      }
+
+      const va = report.video_a || {};
+      const vb = report.video_b || {};
+      el("barSubtitle").textContent = `${va.name || "作品 A"}  vs  ${vb.name || "作品 B"}`;
+      if (report.meta && report.meta.backend) {
+        el("backendPill").textContent = `${report.meta.backend.device_name} | ${report.meta.elapsed_sec}s`;
+      }
+
+      el("tlLabelA").textContent = `A 轨: ${va.name || "作品 A"} (${va.duration_sec || 0}s)`;
+      el("tlLabelB").textContent = `B 轨: ${vb.name || "作品 B"} (${vb.duration_sec || 0}s)`;
+      el("statTotal").textContent = report.overview.total_findings;
+      el("statHud").textContent = `${Math.round((report.overview.static_hud_overlap || 0) * 100)}%`;
+      el("statMulti").textContent = report.overview.multi_channel_findings;
+
+      state.activeId = report.findings.length ? report.findings[0].id : null;
+      renderFindingsList();
+      renderTimeline();
+      renderActiveFinding();
+    }
+
+    function filteredFindings() {
+      const list = (state.report && state.report.findings) || [];
+      if (state.filter === "all") return list;
+      return list.filter((f) => (f.channels || []).includes(state.filter));
+    }
+
+    function renderFindingsList() {
+      const container = el("findingsList");
+      const items = filteredFindings();
+      if (!items.length) {
+        container.innerHTML = '<div class="empty-note">当前筛选条件下暂无命中线索。</div>';
+        return;
+      }
+
+      if (!items.some((f) => f.id === state.activeId)) {
+        state.activeId = items[0].id;
+      }
+
+      const tagName = { visual: "视觉分布", numeric: "数值关系", text: "文案查重" };
+      container.innerHTML = items.map((f) => {
+        const active = f.id === state.activeId ? " active" : "";
+        const tags = (f.channels || []).map((c) => `<span class="ch-tag ${c}">${tagName[c] || c}</span>`).join("");
+        return `
+          <button class="finding-row${active}" data-id="${f.id}">
+            <div class="finding-top">
+              <span class="finding-ts">
+                <span style="color: var(--channel-ref);">A ${f.time_label_a}</span>
+                <span style="color: var(--ink-muted);"> / </span>
+                <span style="color: var(--channel-target);">B ${f.time_label_b}</span>
+              </span>
+              <span class="finding-score">综合 ${Math.round(f.resonance_score * 100)}%</span>
+            </div>
+            <div class="finding-summary">${escapeHtml(f.summary)}</div>
+            <div class="channel-tags">${tags}</div>
+          </button>
+        `;
+      }).join("");
+
+      container.querySelectorAll(".finding-row").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.activeId = btn.dataset.id;
+          renderFindingsList();
+          renderTimeline();
+          renderActiveFinding();
+        });
+      });
+    }
+
+    function renderTimeline() {
+      const svg = el("timelineSvg");
+      const findings = (state.report && state.report.findings) || [];
+      const durA = Math.max(1, (state.report.video_a && state.report.video_a.duration_sec) || 1);
+      const durB = Math.max(1, (state.report.video_b && state.report.video_b.duration_sec) || 1);
+
+      let parts = [
+        `<line x1="20" y1="22" x2="780" y2="22" stroke="#383C45" stroke-width="2" />`,
+        `<line x1="20" y1="60" x2="780" y2="60" stroke="#383C45" stroke-width="2" />`,
+      ];
+
+      findings.forEach((f) => {
+        const xa = 20 + (f.timestamp_a / durA) * 760;
+        const xb = 20 + (f.timestamp_b / durB) * 760;
+        const isActive = f.id === state.activeId;
+        const stroke = isActive ? "#E6E8EC" : "rgba(155, 161, 174, 0.28)";
+        const sw = isActive ? 2 : 1;
+        parts.push(
+          `<path d="M ${xa.toFixed(1)} 22 C ${xa.toFixed(1)} 41, ${xb.toFixed(1)} 41, ${xb.toFixed(1)} 60" fill="none" stroke="${stroke}" stroke-width="${sw}" />`
+        );
+        parts.push(
+          `<circle cx="${xa.toFixed(1)}" cy="22" r="${isActive ? 5.5 : 3.5}" fill="#4E8DF5" style="cursor:pointer" data-id="${f.id}" />`
+        );
+        parts.push(
+          `<circle cx="${xb.toFixed(1)}" cy="60" r="${isActive ? 5.5 : 3.5}" fill="#E5A93C" style="cursor:pointer" data-id="${f.id}" />`
+        );
+      });
+
+      svg.innerHTML = parts.join("");
+      svg.querySelectorAll("circle[data-id]").forEach((dot) => {
+        dot.addEventListener("click", () => {
+          state.activeId = dot.getAttribute("data-id");
+          renderFindingsList();
+          renderTimeline();
+          renderActiveFinding();
+        });
+      });
+    }
+
+    function renderActiveFinding() {
+      const findings = (state.report && state.report.findings) || [];
+      const f = findings.find((x) => x.id === state.activeId) || findings[0];
+      if (!f) return;
+
+      el("readoutA").textContent = `A ${f.time_label_a}`;
+      el("readoutB").textContent = `B ${f.time_label_b}`;
+      el("activeSummaryText").textContent = f.summary;
+
+      el("imgOverlay").src = f.image_overlay;
+      el("imgWipeA").src = f.image_a;
+      el("imgWipeB").src = f.image_b;
+      el("imgSideA").src = f.image_a;
+      el("imgSideB").src = f.image_b;
+      el("sideTagA").textContent = `作品 A ${f.time_label_a}`;
+      el("sideTagB").textContent = `作品 B ${f.time_label_b}`;
+
+      let detailHtml = `
+        <h3 class="detail-heading">结构指标</h3>
+        <div class="clue-block">
+          <div class="mono-row">空间网格分布重合：${Math.round(f.layout_score * 100)}%</div>
+          <div class="mono-row">静态 UI 骨架重合：${Math.round(f.skeleton_score * 100)}%</div>
+        </div>
+      `;
+
+      if (f.numeric_clues && f.numeric_clues.length) {
+        detailHtml += `<h3 class="detail-heading">数值线性关系法证</h3>`;
+        f.numeric_clues.forEach((nc) => {
+          detailHtml += `
+            <div class="clue-block">
+              <div class="clue-rel">${escapeHtml(nc.relation_label)}</div>
+              <div class="mono-row" style="color: var(--channel-ref);">A: [${nc.values_a.join(", ")}]</div>
+              <div class="mono-row" style="color: var(--channel-target);">B: [${nc.values_b.join(", ")}]</div>
+              <div class="mono-row" style="color: var(--ink-secondary);">Pearson r = ${nc.pearson_r} | Spearman ρ = ${nc.spearman_rho}</div>
+            </div>
+          `;
+        });
+      }
+
+      if (f.text_clues && f.text_clues.length) {
+        detailHtml += `<h3 class="detail-heading">长句文案容错查重</h3>`;
+        f.text_clues.forEach((tc) => {
+          detailHtml += `
+            <div class="clue-block">
+              <div class="mono-row" style="color: var(--ink-secondary);">综合相似 ${Math.round(tc.combined_score * 100)}%（n-gram ${Math.round(tc.ngram_score * 100)}%）</div>
+              <div class="text-quote">${escapeHtml(tc.text_a)}</div>
+              <div class="text-quote quote-b">${escapeHtml(tc.text_b)}</div>
+            </div>
+          `;
+        });
+      }
+
+      el("detailBox").innerHTML = detailHtml;
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      document.querySelectorAll(".mode-tab").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+      el("modeOverlay").classList.toggle("hidden", mode !== "overlay");
+      el("modeWipe").classList.toggle("hidden", mode !== "wipe");
+      el("modeSide").classList.toggle("hidden", mode !== "side");
+    }
+
+    function wireWipeInteraction() {
+      const stage = el("modeWipe");
+      let dragging = false;
+      const update = (clientX) => {
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width) return;
+        const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+        state.wipePct = pct;
+        el("wipeTop").style.clipPath = `inset(0 ${(100 - pct).toFixed(2)}% 0 0)`;
+        el("wipeHandle").style.left = `${pct.toFixed(2)}%`;
+      };
+      stage.addEventListener("pointerdown", (e) => { dragging = true; stage.setPointerCapture(e.pointerId); update(e.clientX); });
+      stage.addEventListener("pointermove", (e) => { if (dragging) update(e.clientX); });
+      stage.addEventListener("pointerup", () => { dragging = false; });
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // Initialize bindings
+    wireDropSlot("dropA", "inputA", "fileLabelA", "fileA");
+    wireDropSlot("dropB", "inputB", "fileLabelB", "fileB");
+    wireWipeInteraction();
+
+    el("btnStart").addEventListener("click", startAnalysis);
+    el("btnDemo").addEventListener("click", runDemo);
+    el("btnExport").addEventListener("click", () => {
+      if (state.jobId) window.location.href = `/api/jobs/${state.jobId}/export`;
+    });
+    el("btnReset").addEventListener("click", () => {
+      el("workspaceView").classList.add("hidden");
+      el("intakeView").classList.remove("hidden");
+      el("btnExport").classList.add("hidden");
+      el("btnReset").classList.add("hidden");
+      el("progressBox").classList.add("hidden");
+      el("btnDemo").disabled = false;
+      el("btnStart").disabled = !(state.fileA && state.fileB);
+    });
+
+    document.querySelectorAll(".mode-tab").forEach((btn) => {
+      btn.addEventListener("click", () => setMode(btn.dataset.mode));
+    });
+
+    document.querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.filter = btn.dataset.filter;
+        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderFindingsList();
+        renderActiveFinding();
+      });
+    });
+
+    if (window.__FRAMETRACE_REPORT__) {
+      openReport(window.__FRAMETRACE_REPORT__);
+    } else {
+      fetchHealth();
+    }
+  </script>
+</body>
+</html>

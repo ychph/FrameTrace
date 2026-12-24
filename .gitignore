@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+runs/
+output/
+*.mp4
+*.mov
+*.mkv
+*.avi
+.DS_Store
+Thumbs.db
