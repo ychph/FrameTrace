@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections import Counter
 import csv
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
+import html as html_lib
 import io
 import json
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from .text_compare import TextBlock, is_meaningful_game_text, normalize_text
+from .text_compare import TextBlock, TextMatch, is_meaningful_game_text, normalize_text
 
 TEXT_EXTENSIONS = {
     ".json", ".csv", ".tsv", ".xml", ".yaml", ".yml", ".txt",
@@ -248,3 +250,129 @@ def entries_to_text_blocks(entries: list[ScannedTextEntry]) -> list[TextBlock]:
         )
         for idx, e in enumerate(entries)
     ]
+
+
+def export_text_scan_report(
+    dir_a: str | Path,
+    dir_b: str | Path,
+    count_a: int,
+    count_b: int,
+    matches: list[TextMatch],
+    output_dir: str | Path,
+    ext_stats_a: dict[str, int] | None = None,
+    ext_stats_b: dict[str, int] | None = None,
+) -> dict[str, str]:
+    """
+    Export plaintext comparison results in 3 formats inside output_dir:
+    - text_scan_report.html (standalone Light-Table styled HTML with inline highlighted overlaps)
+    - text_scan_matches.csv (UTF-8-SIG for Excel)
+    - text_scan_report.json (structured data)
+    """
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # 1. JSON
+    json_path = out / "text_scan_report.json"
+    json_path.write_text(
+        json.dumps(
+            {
+                "generated_at": generated_at,
+                "dir_a": str(Path(dir_a).resolve()) if Path(dir_a).exists() else str(dir_a),
+                "dir_b": str(Path(dir_b).resolve()) if Path(dir_b).exists() else str(dir_b),
+                "count_a": count_a,
+                "count_b": count_b,
+                "ext_stats_a": ext_stats_a or {},
+                "ext_stats_b": ext_stats_b or {},
+                "match_count": len(matches),
+                "matches": [asdict(m) for m in matches],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. CSV (UTF-8-SIG so Excel displays Chinese cleanly)
+    csv_path = out / "text_scan_matches.csv"
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as fp:
+        writer = csv.writer(fp)
+        writer.writerow(["序号", "综合相似度", "n-gram重合", "序列匹配", "最长连续重合字数", "来源与文本 A", "来源与文本 B"])
+        for idx, m in enumerate(matches, start=1):
+            writer.writerow(
+                [
+                    idx,
+                    f"{round(m.combined_score * 100, 1)}%",
+                    f"{round(m.ngram_score * 100, 1)}%",
+                    f"{round(m.seq_score * 100, 1)}%",
+                    m.longest_common_run,
+                    m.text_a,
+                    m.text_b,
+                ]
+            )
+
+    # 3. Standalone HTML with inline contiguous-overlap highlights
+    rows_html: list[str] = []
+    for idx, m in enumerate(matches, start=1):
+        hl_a = m.highlight_html_a or html_lib.escape(m.text_a)
+        hl_b = m.highlight_html_b or html_lib.escape(m.text_b)
+        rows_html.append(
+            f"""
+            <article class="pair-row">
+              <div class="pair-meta">
+                <span class="idx">#{idx:02d}</span>
+                <span>综合相似 <strong>{round(m.combined_score * 100, 1)}%</strong></span>
+                <span>n-gram {round(m.ngram_score * 100, 1)}%</span>
+                <span>最长连续重合 <strong>{m.longest_common_run} 字</strong></span>
+              </div>
+              <div class="quote quote-a"><span class="tag tag-a">A</span>{hl_a}</div>
+              <div class="quote quote-b"><span class="tag tag-b">B</span>{hl_b}</div>
+            </article>
+            """
+        )
+
+    body_html = "\n".join(rows_html) if rows_html else '<p class="empty">未发现超过阈值的相似非加密文本。</p>'
+    html_doc = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>FrameTrace 明文文本查重报告</title>
+  <style>
+    body {{ margin:0; padding:24px; background:#1E2024; color:#E6E8EC; font-family:"Segoe UI","Microsoft YaHei",sans-serif; font-size:14px; line-height:1.6; }}
+    .wrap {{ max-width:980px; margin:0 auto; }}
+    header {{ border-bottom:1px solid #383C45; padding-bottom:14px; margin-bottom:20px; }}
+    h1 {{ margin:0 0 6px 0; font-size:20px; }}
+    .meta {{ color:#9BA1AE; font-size:12px; font-family:Consolas,monospace; }}
+    .pair-row {{ background:#26292F; border:1px solid #383C45; padding:12px 14px; margin-bottom:12px; }}
+    .pair-meta {{ display:flex; flex-wrap:wrap; gap:14px; font-size:12px; color:#9BA1AE; margin-bottom:8px; font-family:Consolas,monospace; }}
+    .pair-meta strong {{ color:#E6E8EC; }}
+    .quote {{ padding:8px 10px; background:#191B1F; margin:6px 0; border-left:3px solid #4E8DF5; word-break:break-word; }}
+    .quote-b {{ border-left-color:#E5A93C; }}
+    .tag {{ display:inline-block; font-family:Consolas,monospace; font-size:11px; padding:0 6px; margin-right:8px; }}
+    .tag-a {{ background:rgba(78,141,245,0.22); color:#9EC0FA; }}
+    .tag-b {{ background:rgba(229,169,60,0.22); color:#F2CE85; }}
+    mark.hl {{ background:rgba(229,169,60,0.34); color:#FFF7E6; padding:0 2px; border-bottom:1px solid #E5A93C; }}
+    .empty {{ color:#9BA1AE; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>FrameTrace · 非加密明文文本查重报告</h1>
+      <div class="meta">生成时间: {generated_at} | A 提取 {count_a} 条 | B 提取 {count_b} 条 | 命中 {len(matches)} 对</div>
+      <div class="meta">A: {html_lib.escape(str(dir_a))}</div>
+      <div class="meta">B: {html_lib.escape(str(dir_b))}</div>
+    </header>
+    {body_html}
+  </div>
+</body>
+</html>"""
+    html_path = out / "text_scan_report.html"
+    html_path.write_text(html_doc, encoding="utf-8")
+
+    return {
+        "output_dir": str(out.resolve()),
+        "report_html": str(html_path.resolve()),
+        "matches_csv": str(csv_path.resolve()),
+        "report_json": str(json_path.resolve()),
+    }

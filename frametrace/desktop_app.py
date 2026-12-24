@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import asdict
 from datetime import datetime
-import json
+import html as html_lib
 import os
 from pathlib import Path
 import sys
@@ -15,6 +14,7 @@ from typing import Any
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import (
+    QAction,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -40,8 +40,8 @@ from PyQt5.QtWidgets import (
 from .demo_gen import generate_demo_pair
 from .device import resolve_backend
 from .pipeline import AnalysisConfig, analyze_videos
-from .text_compare import match_text_blocks_fast
-from .text_scanner import entries_to_text_blocks, scan_game_directory
+from .text_compare import TextMatch, match_text_blocks_fast
+from .text_scanner import entries_to_text_blocks, export_text_scan_report, scan_game_directory
 
 MEDIA_FILTER = "视频或图片 (*.mp4 *.mov *.mkv *.avi *.webm *.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*.*)"
 
@@ -277,7 +277,51 @@ class FrameTraceWindow(QMainWindow):
         self._worker: AnalysisWorker | None = None
         self._default_out_root = Path(__file__).resolve().parent.parent / "output"
 
+        self._build_menu_bar()
         self._build_ui()
+
+    def _build_menu_bar(self) -> None:
+        menu_bar = self.menuBar()
+        menu_bar.setStyleSheet(
+            "QMenuBar { background: #26292F; color: #E6E8EC; border-bottom: 1px solid #383C45; }"
+            "QMenuBar::item:selected { background: #343944; }"
+            "QMenu { background: #26292F; color: #E6E8EC; border: 1px solid #383C45; }"
+            "QMenu::item:selected { background: #4E8DF5; color: #FFFFFF; }"
+        )
+
+        file_menu = menu_bar.addMenu("文件(&F)")
+        act_a = QAction("选择参考素材 A...", self)
+        act_a.triggered.connect(lambda: self._pick_media(self.edit_a))
+        act_b = QAction("选择对照素材 B...", self)
+        act_b.triggered.connect(lambda: self._pick_media(self.edit_b))
+        act_out = QAction("选择输出目录...", self)
+        act_out.triggered.connect(self._pick_output_dir)
+        act_quit = QAction("退出", self)
+        act_quit.triggered.connect(self.close)
+        file_menu.addAction(act_a)
+        file_menu.addAction(act_b)
+        file_menu.addAction(act_out)
+        file_menu.addSeparator()
+        file_menu.addAction(act_quit)
+
+        tools_menu = menu_bar.addMenu("工具(&T)")
+        act_text_finder = QAction("非加密明文文本寻找器...", self)
+        act_text_finder.setShortcut("Ctrl+T")
+        act_text_finder.triggered.connect(self._open_text_finder)
+        tools_menu.addAction(act_text_finder)
+
+        help_menu = menu_bar.addMenu("帮助(&H)")
+        act_about = QAction("关于 FrameTrace", self)
+        act_about.triggered.connect(
+            lambda: QMessageBox.information(
+                self,
+                "关于 FrameTrace",
+                "FrameTrace 光学检片台\n"
+                "面向游戏创作者的轻量级视频/图片对照与明文文本查重工具。\n"
+                "仅提供客观结构与行文重合参考，不替代人工判断。",
+            )
+        )
+        help_menu.addAction(act_about)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -298,9 +342,6 @@ class FrameTraceWindow(QMainWindow):
         )
         header.addWidget(title)
         header.addStretch(1)
-        btn_text_finder = QPushButton("明文文本寻找器")
-        btn_text_finder.clicked.connect(self._open_text_finder)
-        header.addWidget(btn_text_finder)
         header.addWidget(self.lbl_backend)
         main_layout.addLayout(header)
 
@@ -572,25 +613,36 @@ class FrameTraceWindow(QMainWindow):
         f = self._report["findings"][row]
         self.canvas.set_finding_images(f["image_a"], f["image_b"], f["image_overlay"])
 
-        lines = [
-            f"【时间位置】 A {f['time_label_a']}  vs  B {f['time_label_b']}",
-            f"【视觉结构】 空间网格分布 {int(round(f['layout_score'] * 100))}%  |  UI 骨架 {int(round(f['skeleton_score'] * 100))}%",
+        hl_style = 'style="background-color:#5E4B23; color:#FFF7E6; font-weight:600;"'
+        blocks = [
+            f"<div><b>时间位置</b>：<span style='color:#4E8DF5;'>A {html_lib.escape(f['time_label_a'])}</span> vs "
+            f"<span style='color:#E5A93C;'>B {html_lib.escape(f['time_label_b'])}</span></div>",
+            f"<div><b>视觉结构</b>：空间网格分布 {int(round(f['layout_score'] * 100))}% | UI 骨架 {int(round(f['skeleton_score'] * 100))}%</div>",
         ]
         if f.get("numeric_clues"):
-            lines.append("\n【数值线性关系法证】")
+            blocks.append("<div style='margin-top:8px;'><b>数值线性关系法证</b></div>")
             for nc in f["numeric_clues"]:
-                lines.append(f"  - {nc['relation_label']}")
-                lines.append(f"    A: {nc['values_a']}")
-                lines.append(f"    B: {nc['values_b']}")
-                lines.append(f"    Pearson r = {nc['pearson_r']} | Spearman ρ = {nc['spearman_rho']}")
+                blocks.append(
+                    f"<div style='margin:4px 0 6px 8px;'>"
+                    f"<span style='color:#E5A93C;'>{html_lib.escape(nc['relation_label'])}</span><br/>"
+                    f"<span style='color:#9EC0FA;'>A: {nc['values_a']}</span><br/>"
+                    f"<span style='color:#F2CE85;'>B: {nc['values_b']}</span><br/>"
+                    f"<span style='color:#9BA1AE;'>Pearson r = {nc['pearson_r']} | Spearman ρ = {nc['spearman_rho']}</span></div>"
+                )
         if f.get("text_clues"):
-            lines.append("\n【长句文案容错查重】")
+            blocks.append("<div style='margin-top:8px;'><b>长句文案行文重合高亮</b></div>")
             for tc in f["text_clues"]:
-                lines.append(f"  - 综合相似 {int(round(tc['combined_score'] * 100))}% (n-gram {int(round(tc['ngram_score'] * 100))}%)")
-                lines.append(f"    A: {tc['text_a']}")
-                lines.append(f"    B: {tc['text_b']}")
+                ha = (tc.get("highlight_html_a") or html_lib.escape(tc["text_a"])).replace('<mark class="hl">', f"<span {hl_style}>").replace("</mark>", "</span>")
+                hb = (tc.get("highlight_html_b") or html_lib.escape(tc["text_b"])).replace('<mark class="hl">', f"<span {hl_style}>").replace("</mark>", "</span>")
+                lcs_run = tc.get("longest_common_run", 0)
+                blocks.append(
+                    f"<div style='margin:4px 0 8px 8px;'>"
+                    f"<span style='color:#9BA1AE;'>综合相似 {int(round(tc['combined_score'] * 100))}% | 最长连续重合 {lcs_run} 字</span><br/>"
+                    f"<span style='color:#4E8DF5;'>A:</span> {ha}<br/>"
+                    f"<span style='color:#E5A93C;'>B:</span> {hb}</div>"
+                )
 
-        self.detail_view.setPlainText("\n".join(lines))
+        self.detail_view.setHtml("".join(blocks))
 
     def _open_output_dir(self) -> None:
         if self._report and self._report.get("exports", {}).get("output_dir"):
@@ -606,19 +658,21 @@ class FrameTraceWindow(QMainWindow):
 
 
 class TextScannerDialog(QDialog):
-    """Lightweight modal tool for scanning unencrypted game directories & matching similar texts."""
+    """Lightweight modal tool for scanning unencrypted game directories & exporting highlighted matches."""
 
     def __init__(self, default_out_dir: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("FrameTrace · 非加密明文文本寻找器")
-        self.resize(860, 580)
+        self.resize(900, 620)
         self.setStyleSheet(LIGHT_TABLE_QSS)
         self._default_out_dir = default_out_dir
+        self._last_scan: dict[str, Any] | None = None
+        self._last_exports: dict[str, str] | None = None
 
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
 
-        intro = QLabel("仅只读扫描 JSON / CSV / XML / Lua / INI / TXT 等非加密明文（不涉及解密或破解），通过 3-gram 倒排索引快速查找相似文本。")
+        intro = QLabel("仅只读扫描 JSON / CSV / XML / Lua / INI / TXT 等非加密明文（不涉及解密或破解），按连续行文重合高亮展示并支持导出 HTML / CSV / JSON。")
         intro.setStyleSheet("color: #9BA1AE;")
         layout.addWidget(intro)
 
@@ -644,9 +698,17 @@ class TextScannerDialog(QDialog):
         self.chk_bin = QCheckBox("同时扫描未压缩二进制文件 (.dat/.bytes) 中的可读明文")
         ctrl.addWidget(self.chk_bin)
         ctrl.addStretch(1)
+        self.btn_export = QPushButton("导出比较结果...")
+        self.btn_export.setEnabled(False)
+        self.btn_export.clicked.connect(self._export_results)
+        self.btn_open_html = QPushButton("打开 HTML 报告")
+        self.btn_open_html.setEnabled(False)
+        self.btn_open_html.clicked.connect(self._open_exported_html)
         self.btn_scan = QPushButton("扫描并查重")
         self.btn_scan.setObjectName("PrimaryBtn")
         self.btn_scan.clicked.connect(self._run_scan)
+        ctrl.addWidget(self.btn_export)
+        ctrl.addWidget(self.btn_open_html)
         ctrl.addWidget(self.btn_scan)
         layout.addLayout(ctrl)
 
@@ -671,44 +733,73 @@ class TextScannerDialog(QDialog):
             QMessageBox.information(self, "提示", "请先选择目录 A 和目录 B。")
             return
         try:
-            entries_a, _ = scan_game_directory(pa, include_binary_strings=self.chk_bin.isChecked())
-            entries_b, _ = scan_game_directory(pb, include_binary_strings=self.chk_bin.isChecked())
-            matches = match_text_blocks_fast(
+            entries_a, stats_a = scan_game_directory(pa, include_binary_strings=self.chk_bin.isChecked())
+            entries_b, stats_b = scan_game_directory(pb, include_binary_strings=self.chk_bin.isChecked())
+            matches: list[TextMatch] = match_text_blocks_fast(
                 entries_to_text_blocks(entries_a),
                 entries_to_text_blocks(entries_b),
                 min_score=0.50,
                 top_k=80,
             )
-            out_dir = Path(self._default_out_dir) / f"text_scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_json = out_dir / "text_scan_report.json"
-            out_json.write_text(
-                json.dumps(
-                    {
-                        "dir_a": pa,
-                        "dir_b": pb,
-                        "count_a": len(entries_a),
-                        "count_b": len(entries_b),
-                        "matches": [asdict(m) for m in matches],
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+            self._last_scan = {
+                "dir_a": pa,
+                "dir_b": pb,
+                "count_a": len(entries_a),
+                "count_b": len(entries_b),
+                "ext_stats_a": stats_a,
+                "ext_stats_b": stats_b,
+                "matches": matches,
+            }
+            self.btn_export.setEnabled(True)
             self.lbl_info.setText(
-                f"完成：A 提取 {len(entries_a)} 条 | B 提取 {len(entries_b)} 条 | 命中 {len(matches)} 对 | 已保存至 {out_json}"
+                f"完成：A 提取 {len(entries_a)} 条 | B 提取 {len(entries_b)} 条 | 命中 {len(matches)} 对（点击「导出比较结果...」保存 HTML/CSV/JSON）"
             )
-            lines = []
+
+            hl_style = 'style="background-color:#5E4B23; color:#FFF7E6; font-weight:600;"'
+            html_parts: list[str] = []
             for idx, m in enumerate(matches, start=1):
-                lines.append(
-                    f"#{idx:02d} 综合相似 {int(round(m.combined_score * 100))}% (n-gram {int(round(m.ngram_score * 100))}%)\n"
-                    f"  A: {m.text_a}\n"
-                    f"  B: {m.text_b}\n"
+                ha = (m.highlight_html_a or html_lib.escape(m.text_a)).replace('<mark class="hl">', f"<span {hl_style}>").replace("</mark>", "</span>")
+                hb = (m.highlight_html_b or html_lib.escape(m.text_b)).replace('<mark class="hl">', f"<span {hl_style}>").replace("</mark>", "</span>")
+                html_parts.append(
+                    f"<div style='margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid #383C45;'>"
+                    f"<div style='color:#9BA1AE;'>#{idx:02d} 综合相似 <b>{int(round(m.combined_score * 100))}%</b> "
+                    f"| n-gram {int(round(m.ngram_score * 100))}% | 最长连续重合 <b>{m.longest_common_run} 字</b></div>"
+                    f"<div><span style='color:#4E8DF5;'>A:</span> {ha}</div>"
+                    f"<div><span style='color:#E5A93C;'>B:</span> {hb}</div></div>"
                 )
-            self.output_box.setPlainText("\n".join(lines) if lines else "未发现高相似度的非加密文本。")
+            self.output_box.setHtml("".join(html_parts) if html_parts else "<p style='color:#9BA1AE;'>未发现高相似度的非加密文本。</p>")
         except Exception as exc:
             QMessageBox.critical(self, "扫描失败", str(exc))
+
+    def _export_results(self) -> None:
+        if not self._last_scan:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "选择导出目录", self._default_out_dir)
+        if not folder:
+            return
+        out_dir = Path(folder) / f"text_scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        exports = export_text_scan_report(
+            dir_a=self._last_scan["dir_a"],
+            dir_b=self._last_scan["dir_b"],
+            count_a=self._last_scan["count_a"],
+            count_b=self._last_scan["count_b"],
+            matches=self._last_scan["matches"],
+            output_dir=out_dir,
+            ext_stats_a=self._last_scan["ext_stats_a"],
+            ext_stats_b=self._last_scan["ext_stats_b"],
+        )
+        self._last_exports = exports
+        self.btn_open_html.setEnabled(True)
+        self.lbl_info.setText(f"已导出 HTML / CSV / JSON 至：{exports['output_dir']}")
+        QMessageBox.information(
+            self,
+            "导出完成",
+            f"比较结果已导出至：\n{exports['output_dir']}\n\n包含：\n- text_scan_report.html（高亮报告）\n- text_scan_matches.csv（Excel 表格）\n- text_scan_report.json",
+        )
+
+    def _open_exported_html(self) -> None:
+        if self._last_exports and self._last_exports.get("report_html"):
+            webbrowser.open(Path(self._last_exports["report_html"]).as_uri())
 
 
 def launch_desktop_app() -> int:

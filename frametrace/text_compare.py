@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+import html
 import re
 
 from .ocr_engine import OcrItem
@@ -52,6 +53,9 @@ class TextMatch:
     ngram_score: float
     seq_score: float
     combined_score: float
+    longest_common_run: int = 0
+    highlight_html_a: str = ""
+    highlight_html_b: str = ""
 
 
 def normalize_text(text: str) -> str:
@@ -174,6 +178,36 @@ def char_ngrams(text: str, n: int = 2) -> set[str]:
     return {text[i : i + n] for i in range(len(text) - n + 1)}
 
 
+def build_highlighted_diff_html(
+    text_a: str,
+    text_b: str,
+    min_run_chars: int = 2,
+) -> tuple[str, str, int]:
+    """
+    Highlight contiguous matching character spans (>= min_run_chars) between text_a and text_b.
+    Returns (html_a, html_b, longest_common_run_length).
+    """
+    matcher = SequenceMatcher(None, text_a, text_b, autojunk=False)
+    blocks = [b for b in matcher.get_matching_blocks() if b.size >= min_run_chars]
+    longest = max((b.size for b in blocks), default=0)
+
+    def _render(src: str, spans: list[tuple[int, int]]) -> str:
+        parts: list[str] = []
+        cursor = 0
+        for start, length in spans:
+            if start > cursor:
+                parts.append(html.escape(src[cursor:start]))
+            parts.append(f'<mark class="hl">{html.escape(src[start : start + length])}</mark>')
+            cursor = start + length
+        if cursor < len(src):
+            parts.append(html.escape(src[cursor:]))
+        return "".join(parts)
+
+    html_a = _render(text_a, [(b.a, b.size) for b in blocks])
+    html_b = _render(text_b, [(b.b, b.size) for b in blocks])
+    return html_a, html_b, longest
+
+
 def compute_text_similarity(norm_a: str, norm_b: str) -> tuple[float, float, float]:
     """
     Compute OCR-typo-tolerant similarity combining character 2-gram/3-gram Dice
@@ -212,6 +246,7 @@ def match_text_blocks(
             ng, seq, comb = compute_text_similarity(ba.normalized_text, bb.normalized_text)
             if comb >= min_score:
                 seen_texts.add(key)
+                hl_a, hl_b, lcs_run = build_highlighted_diff_html(ba.raw_text, bb.raw_text)
                 matches.append(
                     TextMatch(
                         frame_idx_a=ba.frame_idx,
@@ -223,6 +258,9 @@ def match_text_blocks(
                         ngram_score=ng,
                         seq_score=seq,
                         combined_score=comb,
+                        longest_common_run=lcs_run,
+                        highlight_html_a=hl_a,
+                        highlight_html_b=hl_b,
                     )
                 )
 
@@ -285,6 +323,7 @@ def match_text_blocks_fast(
             ng, seq, comb = compute_text_similarity(ba.normalized_text, bb.normalized_text)
             if comb >= min_score:
                 seen_texts.add(key)
+                hl_a, hl_b, lcs_run = build_highlighted_diff_html(ba.raw_text, bb.raw_text)
                 matches.append(
                     TextMatch(
                         frame_idx_a=ba.frame_idx,
@@ -296,6 +335,9 @@ def match_text_blocks_fast(
                         ngram_score=ng,
                         seq_score=seq,
                         combined_score=comb,
+                        longest_common_run=lcs_run,
+                        highlight_html_a=hl_a,
+                        highlight_html_b=hl_b,
                     )
                 )
 

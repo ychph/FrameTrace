@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 import time
 
-from frametrace.text_compare import TextBlock, match_text_blocks_fast, normalize_text
-from frametrace.text_scanner import entries_to_text_blocks, scan_game_directory
+from frametrace.text_compare import TextBlock, build_highlighted_diff_html, match_text_blocks_fast, normalize_text
+from frametrace.text_scanner import entries_to_text_blocks, export_text_scan_report, scan_game_directory
 
 
 def test_scan_game_directory_multi_format(tmp_path: Path):
@@ -49,6 +49,25 @@ def test_scan_game_directory_multi_format(tmp_path: Path):
     matches = match_text_blocks_fast(entries_to_text_blocks(entries_a), entries_to_text_blocks(entries_b), min_score=0.55)
     assert len(matches) == 2
     assert matches[0].combined_score >= 0.70
+    assert matches[0].longest_common_run >= 6
+    assert '<mark class="hl">' in matches[0].highlight_html_a
+
+    # Verify HTML + CSV + JSON export
+    exports = export_text_scan_report(dir_a, dir_b, len(entries_a), len(entries_b), matches, tmp_path / "text_out")
+    assert Path(exports["report_html"]).exists()
+    assert Path(exports["matches_csv"]).exists()
+    assert Path(exports["report_json"]).exists()
+    assert '<mark class="hl">' in Path(exports["report_html"]).read_text(encoding="utf-8")
+
+
+def test_build_highlighted_diff_html_marks_contiguous_overlap():
+    ha, hb, longest = build_highlighted_diff_html(
+        "对前方扇形区域造成物理伤害并击退敌人",
+        "向正前方扇形区域造成火焰伤害并击退敌人",
+    )
+    assert longest >= 6
+    assert '<mark class="hl">前方扇形区域造成</mark>' in ha
+    assert '<mark class="hl">伤害并击退敌人</mark>' in hb
 
 
 def test_fast_inverted_index_scales_smoothly():

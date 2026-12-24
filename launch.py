@@ -12,7 +12,7 @@ import webbrowser
 from frametrace.pipeline import AnalysisConfig, analyze_videos
 from frametrace.server import run_server
 from frametrace.text_compare import match_text_blocks_fast
-from frametrace.text_scanner import entries_to_text_blocks, scan_game_directory
+from frametrace.text_scanner import entries_to_text_blocks, export_text_scan_report, scan_game_directory
 
 
 def main() -> None:
@@ -40,23 +40,22 @@ def main() -> None:
             min_score=0.50,
             top_k=80,
         )
-        out_dir = Path(args.out_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "dir_a": str(dir_a.resolve()),
-            "dir_b": str(dir_b.resolve()),
-            "count_a": len(entries_a),
-            "count_b": len(entries_b),
-            "ext_stats_a": stats_a,
-            "ext_stats_b": stats_b,
-            "matches": [asdict(m) for m in matches],
-        }
-        out_json = out_dir / "text_scan_report.json"
-        out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        exports = export_text_scan_report(
+            dir_a=dir_a,
+            dir_b=dir_b,
+            count_a=len(entries_a),
+            count_b=len(entries_b),
+            matches=matches,
+            output_dir=args.out_dir,
+            ext_stats_a=stats_a,
+            ext_stats_b=stats_b,
+        )
         print(f"[FrameTrace] 扫描完成：A 提取 {len(entries_a)} 条，B 提取 {len(entries_b)} 条，命中相似文本 {len(matches)} 对。")
         for m in matches[:10]:
-            print(f"  [{int(m.combined_score * 100)}%] {m.text_a[:60]}  <->  {m.text_b[:60]}")
-        print(f"[FrameTrace] 结果已保存：{out_json.resolve()}")
+            print(f"  [{int(m.combined_score * 100)}% | 最长重合 {m.longest_common_run} 字] {m.text_a[:50]}  <->  {m.text_b[:50]}")
+        print(f"[FrameTrace] 高亮 HTML 报告：{exports['report_html']}")
+        print(f"[FrameTrace] Excel CSV 表格：{exports['matches_csv']}")
+        print(f"[FrameTrace] JSON 数据：{exports['report_json']}")
         return
 
     if args.cli:

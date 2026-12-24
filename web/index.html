@@ -658,6 +658,13 @@
       border-left-color: var(--channel-target);
     }
 
+    mark.hl {
+      background: rgba(229, 169, 60, 0.34);
+      color: #FFF7E6;
+      padding: 0 2px;
+      border-bottom: 1px solid var(--channel-target);
+    }
+
     .empty-note {
       padding: 24px 16px;
       color: var(--ink-secondary);
@@ -1125,13 +1132,16 @@
       }
 
       if (f.text_clues && f.text_clues.length) {
-        detailHtml += `<h3 class="detail-heading">长句文案容错查重</h3>`;
+        detailHtml += `<h3 class="detail-heading">长句文案行文重合高亮</h3>`;
         f.text_clues.forEach((tc) => {
+          const ha = tc.highlight_html_a || escapeHtml(tc.text_a);
+          const hb = tc.highlight_html_b || escapeHtml(tc.text_b);
+          const lcsRun = tc.longest_common_run || 0;
           detailHtml += `
             <div class="clue-block">
-              <div class="mono-row" style="color: var(--ink-secondary);">综合相似 ${Math.round(tc.combined_score * 100)}%（n-gram ${Math.round(tc.ngram_score * 100)}%）</div>
-              <div class="text-quote">${escapeHtml(tc.text_a)}</div>
-              <div class="text-quote quote-b">${escapeHtml(tc.text_b)}</div>
+              <div class="mono-row" style="color: var(--ink-secondary);">综合相似 ${Math.round(tc.combined_score * 100)}%（n-gram ${Math.round(tc.ngram_score * 100)}% | 最长连续重合 ${lcsRun} 字）</div>
+              <div class="text-quote">${ha}</div>
+              <div class="text-quote quote-b">${hb}</div>
             </div>
           `;
         });
