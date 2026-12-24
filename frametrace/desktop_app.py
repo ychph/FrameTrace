@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import asdict
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import sys
@@ -16,6 +18,7 @@ from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -37,6 +40,8 @@ from PyQt5.QtWidgets import (
 from .demo_gen import generate_demo_pair
 from .device import resolve_backend
 from .pipeline import AnalysisConfig, analyze_videos
+from .text_compare import match_text_blocks_fast
+from .text_scanner import entries_to_text_blocks, scan_game_directory
 
 MEDIA_FILTER = "视频或图片 (*.mp4 *.mov *.mkv *.avi *.webm *.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*.*)"
 
@@ -293,6 +298,9 @@ class FrameTraceWindow(QMainWindow):
         )
         header.addWidget(title)
         header.addStretch(1)
+        btn_text_finder = QPushButton("明文文本寻找器")
+        btn_text_finder.clicked.connect(self._open_text_finder)
+        header.addWidget(btn_text_finder)
         header.addWidget(self.lbl_backend)
         main_layout.addLayout(header)
 
@@ -591,6 +599,116 @@ class FrameTraceWindow(QMainWindow):
     def _open_html_report(self) -> None:
         if self._report and self._report.get("exports", {}).get("report_html"):
             webbrowser.open(Path(self._report["exports"]["report_html"]).as_uri())
+
+    def _open_text_finder(self) -> None:
+        dlg = TextScannerDialog(self.edit_out.text().strip() or str(self._default_out_root), parent=self)
+        dlg.exec_()
+
+
+class TextScannerDialog(QDialog):
+    """Lightweight modal tool for scanning unencrypted game directories & matching similar texts."""
+
+    def __init__(self, default_out_dir: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("FrameTrace · 非加密明文文本寻找器")
+        self.resize(860, 580)
+        self.setStyleSheet(LIGHT_TABLE_QSS)
+        self._default_out_dir = default_out_dir
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+
+        intro = QLabel("仅只读扫描 JSON / CSV / XML / Lua / INI / TXT 等非加密明文（不涉及解密或破解），通过 3-gram 倒排索引快速查找相似文本。")
+        intro.setStyleSheet("color: #9BA1AE;")
+        layout.addWidget(intro)
+
+        self.edit_dir_a = DropPathEdit("选择或拖入游戏 A 的目录或文本文件")
+        btn_a = QPushButton("选目录 A")
+        btn_a.clicked.connect(lambda: self._pick_dir(self.edit_dir_a))
+        row_a = QHBoxLayout()
+        row_a.addWidget(QLabel("目录 A"))
+        row_a.addWidget(self.edit_dir_a, 1)
+        row_a.addWidget(btn_a)
+        layout.addLayout(row_a)
+
+        self.edit_dir_b = DropPathEdit("选择或拖入游戏 B 的目录或文本文件")
+        btn_b = QPushButton("选目录 B")
+        btn_b.clicked.connect(lambda: self._pick_dir(self.edit_dir_b))
+        row_b = QHBoxLayout()
+        row_b.addWidget(QLabel("目录 B"))
+        row_b.addWidget(self.edit_dir_b, 1)
+        row_b.addWidget(btn_b)
+        layout.addLayout(row_b)
+
+        ctrl = QHBoxLayout()
+        self.chk_bin = QCheckBox("同时扫描未压缩二进制文件 (.dat/.bytes) 中的可读明文")
+        ctrl.addWidget(self.chk_bin)
+        ctrl.addStretch(1)
+        self.btn_scan = QPushButton("扫描并查重")
+        self.btn_scan.setObjectName("PrimaryBtn")
+        self.btn_scan.clicked.connect(self._run_scan)
+        ctrl.addWidget(self.btn_scan)
+        layout.addLayout(ctrl)
+
+        self.lbl_info = QLabel("就绪")
+        self.lbl_info.setStyleSheet("color: #9BA1AE; font-size: 12px;")
+        layout.addWidget(self.lbl_info)
+
+        self.output_box = QTextEdit()
+        self.output_box.setReadOnly(True)
+        self.output_box.setStyleSheet("font-family: Consolas, 'Microsoft YaHei', monospace; font-size: 12px;")
+        layout.addWidget(self.output_box, 1)
+
+    def _pick_dir(self, target: QLineEdit) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "选择游戏文本目录", target.text())
+        if folder:
+            target.setText(folder)
+
+    def _run_scan(self) -> None:
+        pa = self.edit_dir_a.text().strip()
+        pb = self.edit_dir_b.text().strip()
+        if not pa or not pb:
+            QMessageBox.information(self, "提示", "请先选择目录 A 和目录 B。")
+            return
+        try:
+            entries_a, _ = scan_game_directory(pa, include_binary_strings=self.chk_bin.isChecked())
+            entries_b, _ = scan_game_directory(pb, include_binary_strings=self.chk_bin.isChecked())
+            matches = match_text_blocks_fast(
+                entries_to_text_blocks(entries_a),
+                entries_to_text_blocks(entries_b),
+                min_score=0.50,
+                top_k=80,
+            )
+            out_dir = Path(self._default_out_dir) / f"text_scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_json = out_dir / "text_scan_report.json"
+            out_json.write_text(
+                json.dumps(
+                    {
+                        "dir_a": pa,
+                        "dir_b": pb,
+                        "count_a": len(entries_a),
+                        "count_b": len(entries_b),
+                        "matches": [asdict(m) for m in matches],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            self.lbl_info.setText(
+                f"完成：A 提取 {len(entries_a)} 条 | B 提取 {len(entries_b)} 条 | 命中 {len(matches)} 对 | 已保存至 {out_json}"
+            )
+            lines = []
+            for idx, m in enumerate(matches, start=1):
+                lines.append(
+                    f"#{idx:02d} 综合相似 {int(round(m.combined_score * 100))}% (n-gram {int(round(m.ngram_score * 100))}%)\n"
+                    f"  A: {m.text_a}\n"
+                    f"  B: {m.text_b}\n"
+                )
+            self.output_box.setPlainText("\n".join(lines) if lines else "未发现高相似度的非加密文本。")
+        except Exception as exc:
+            QMessageBox.critical(self, "扫描失败", str(exc))
 
 
 def launch_desktop_app() -> int:

@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
+import json
 from pathlib import Path
 import threading
 import webbrowser
 
 from frametrace.pipeline import AnalysisConfig, analyze_videos
 from frametrace.server import run_server
+from frametrace.text_compare import match_text_blocks_fast
+from frametrace.text_scanner import entries_to_text_blocks, scan_game_directory
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="FrameTrace 游戏视频/图片对照检片台")
     parser.add_argument("--cli", nargs=2, metavar=("MEDIA_A", "MEDIA_B"), help="命令行模式：直接比对两个视频或图片并输出到目录")
+    parser.add_argument("--scan-text", nargs=2, metavar=("DIR_A", "DIR_B"), help="明文文本寻找器：扫描两个游戏目录/文件中的非加密文本并查重")
+    parser.add_argument("--include-binary", action="store_true", help="明文扫描时额外提取未压缩二进制文件中的可读文本")
     parser.add_argument("--out-dir", default="output/cli_run", help="输出目录（保存离线 HTML 报告、JSON 摘要与证据截图）")
     parser.add_argument("--web", action="store_true", help="启动本地浏览器版光学检片台")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"], help="计算设备路径（auto / cuda / cpu）")
@@ -23,6 +29,35 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765, help="Web 模式端口")
     parser.add_argument("--no-browser", action="store_true", help="Web 模式下不自动弹出浏览器")
     args = parser.parse_args()
+
+    if args.scan_text:
+        dir_a, dir_b = Path(args.scan_text[0]), Path(args.scan_text[1])
+        entries_a, stats_a = scan_game_directory(dir_a, include_binary_strings=args.include_binary)
+        entries_b, stats_b = scan_game_directory(dir_b, include_binary_strings=args.include_binary)
+        matches = match_text_blocks_fast(
+            entries_to_text_blocks(entries_a),
+            entries_to_text_blocks(entries_b),
+            min_score=0.50,
+            top_k=80,
+        )
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "dir_a": str(dir_a.resolve()),
+            "dir_b": str(dir_b.resolve()),
+            "count_a": len(entries_a),
+            "count_b": len(entries_b),
+            "ext_stats_a": stats_a,
+            "ext_stats_b": stats_b,
+            "matches": [asdict(m) for m in matches],
+        }
+        out_json = out_dir / "text_scan_report.json"
+        out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[FrameTrace] 扫描完成：A 提取 {len(entries_a)} 条，B 提取 {len(entries_b)} 条，命中相似文本 {len(matches)} 对。")
+        for m in matches[:10]:
+            print(f"  [{int(m.combined_score * 100)}%] {m.text_a[:60]}  <->  {m.text_b[:60]}")
+        print(f"[FrameTrace] 结果已保存：{out_json.resolve()}")
+        return
 
     if args.cli:
         media_a, media_b = Path(args.cli[0]), Path(args.cli[1])

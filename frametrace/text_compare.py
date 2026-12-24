@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import re
@@ -180,6 +181,79 @@ def match_text_blocks(
 
     for ba in blocks_a:
         for bb in blocks_b:
+            key = (ba.normalized_text, bb.normalized_text)
+            if key in seen_texts:
+                continue
+            ng, seq, comb = compute_text_similarity(ba.normalized_text, bb.normalized_text)
+            if comb >= min_score:
+                seen_texts.add(key)
+                matches.append(
+                    TextMatch(
+                        frame_idx_a=ba.frame_idx,
+                        frame_idx_b=bb.frame_idx,
+                        timestamp_a=ba.timestamp_sec,
+                        timestamp_b=bb.timestamp_sec,
+                        text_a=ba.raw_text,
+                        text_b=bb.raw_text,
+                        ngram_score=ng,
+                        seq_score=seq,
+                        combined_score=comb,
+                    )
+                )
+
+    matches.sort(key=lambda m: (m.combined_score, min(len(m.text_a), len(m.text_b))), reverse=True)
+    return matches[:top_k]
+
+
+def match_text_blocks_fast(
+    blocks_a: list[TextBlock],
+    blocks_b: list[TextBlock],
+    min_score: float = 0.50,
+    top_k: int = 50,
+    min_shared_trigrams: int = 2,
+    max_candidates_per_query: int = 12,
+) -> list[TextMatch]:
+    """
+    Inverted 3-gram index accelerated text matcher for large plaintext game corpora
+    (thousands of localization strings).
+
+    1. Indexes rare 3-grams of blocks_b (pruning high-frequency boilerplate trigrams >20% DF).
+    2. For each block in blocks_a, scores only top candidate blocks sharing >= min_shared_trigrams.
+    3. Falls back to exact match_text_blocks when corpus sizes are small (<150).
+    """
+    if not blocks_a or not blocks_b:
+        return []
+    if len(blocks_a) * len(blocks_b) <= 22_500:
+        return match_text_blocks(blocks_a, blocks_b, min_score=min_score, top_k=top_k)
+
+    # Build inverted trigram index on blocks_b
+    inv_index: dict[str, list[int]] = defaultdict(list)
+    for idx_b, bb in enumerate(blocks_b):
+        for tg in char_ngrams(bb.normalized_text, 3):
+            inv_index[tg].append(idx_b)
+
+    # Prune overly common trigrams (automatic boilerplate TF-IDF filter)
+    max_df = max(25, int(len(blocks_b) * 0.20))
+    inv_index = {tg: postings for tg, postings in inv_index.items() if len(postings) <= max_df}
+
+    matches: list[TextMatch] = []
+    seen_texts: set[tuple[str, str]] = set()
+
+    for ba in blocks_a:
+        hits: Counter[int] = Counter()
+        for tg in char_ngrams(ba.normalized_text, 3):
+            postings = inv_index.get(tg)
+            if postings:
+                for idx_b in postings:
+                    hits[idx_b] += 1
+
+        if not hits:
+            continue
+
+        for idx_b, overlap_cnt in hits.most_common(max_candidates_per_query):
+            if overlap_cnt < min_shared_trigrams:
+                break
+            bb = blocks_b[idx_b]
             key = (ba.normalized_text, bb.normalized_text)
             if key in seen_texts:
                 continue
