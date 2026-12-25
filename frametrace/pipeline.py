@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from .device import ComputeBackend, resolve_backend
+from .layout_topology import compute_topology_similarity, extract_anchor_zone_descriptor, extract_sweep_topology
 from .numeric_forensics import NumericForensicMatch, NumericSet, extract_numeric_sets, match_numeric_sets
 from .ocr_engine import OcrItem, is_ocr_available, run_ocr
 from .panel_segment import detect_ui_panels
@@ -272,6 +273,8 @@ def analyze_videos(
             skel_a = extract_ui_edge_skeleton(fa.image_bgr, res_a.static_ui_mask)
             skel_b = extract_ui_edge_skeleton(fb.image_bgr, res_b.static_ui_mask)
             skel_s = compute_skeleton_similarity(skel_a, skel_b)
+            anchor_s = float(np.clip(np.dot(extract_anchor_zone_descriptor(fa.image_bgr), extract_anchor_zone_descriptor(fb.image_bgr)), 0.0, 1.0))
+            topo_s = compute_topology_similarity(extract_sweep_topology(fa.image_bgr), extract_sweep_topology(fb.image_bgr))
             pair_bucket[key] = {
                 "idx_a": ia,
                 "idx_b": ib,
@@ -281,7 +284,9 @@ def analyze_videos(
                 "time_label_b": _format_ts(fb.timestamp_sec, is_img_b),
                 "layout_score": round(layout_s, 4),
                 "skeleton_score": round(skel_s, 4),
-                "visual_score": round(0.62 * layout_s + 0.38 * skel_s, 4),
+                "anchor_score": round(anchor_s, 4),
+                "topology_score": round(topo_s, 4),
+                "visual_score": round(max(0.62 * layout_s + 0.38 * skel_s, 0.50 * anchor_s + 0.50 * topo_s), 4),
                 "numeric_clues": [],
                 "text_clues": [],
                 "_skel_a": skel_a,
@@ -293,6 +298,8 @@ def analyze_videos(
         b = ensure_bucket(vc.idx_a, vc.idx_b)
         b["layout_score"] = vc.layout_score
         b["skeleton_score"] = vc.skeleton_score
+        b["anchor_score"] = vc.anchor_score
+        b["topology_score"] = vc.topology_score
         b["visual_score"] = vc.combined_visual_score
 
     for nm in numeric_matches:
@@ -331,8 +338,11 @@ def analyze_videos(
         overlay_bgr = render_skeleton_overlay_bgr(fa.image_bgr, fb.image_bgr, b["_skel_a"], b["_skel_b"])
 
         reasons: list[str] = []
-        if b["visual_score"] >= 0.45 or (is_img_a and is_img_b):
-            reasons.append(f"空间布局重合 {int(round(b['layout_score'] * 100))}% / UI 骨架 {int(round(b['skeleton_score'] * 100))}%")
+        if b["visual_score"] >= 0.38 or (is_img_a and is_img_b):
+            reasons.append(
+                f"空间分布 {int(round(b['layout_score'] * 100))}% / UI 骨架 {int(round(b['skeleton_score'] * 100))}% / "
+                f"拓扑扫描 {int(round(b['topology_score'] * 100))}% / 五区锚点 {int(round(b['anchor_score'] * 100))}%"
+            )
         if b["numeric_clues"]:
             reasons.append(b["numeric_clues"][0]["relation_label"])
         if b["text_clues"]:
@@ -352,6 +362,8 @@ def analyze_videos(
                 "resonance_score": resonance,
                 "layout_score": b["layout_score"],
                 "skeleton_score": b["skeleton_score"],
+                "anchor_score": b["anchor_score"],
+                "topology_score": b["topology_score"],
                 "visual_score": b["visual_score"],
                 "numeric_score": round(max_num_score, 4),
                 "text_score": round(max_txt_score, 4),

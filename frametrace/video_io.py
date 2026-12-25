@@ -54,8 +54,30 @@ def _read_image_unicode_safe(path: str | Path) -> np.ndarray | None:
 
 
 def _resize_preserve_analysis(frame_bgr: np.ndarray, target_width: int = 640, target_height: int = 360) -> np.ndarray:
-    """Resize frame to canonical 16:9 analysis resolution for layout alignment."""
-    return cv2.resize(frame_bgr, (target_width, target_height), interpolation=cv2.INTER_AREA)
+    """
+    Resize frame preserving its native aspect ratio (targeting short edge = 360px).
+    - 16:9 stays 640x360 (fully backward compatible)
+    - 4:3 becomes 480x360 (no horizontal stretching)
+    - 21:9 becomes 840x360 (no horizontal squishing, capped at 896px wide)
+    """
+    h, w = frame_bgr.shape[:2]
+    if h <= 0 or w <= 0:
+        return cv2.resize(frame_bgr, (target_width, target_height), interpolation=cv2.INTER_AREA)
+
+    short_target = min(target_width, target_height)
+    if w >= h:
+        new_h = short_target
+        new_w = int(round(short_target * (w / float(h))))
+        new_w = max(240, min(896, new_w))
+    else:
+        new_w = short_target
+        new_h = int(round(short_target * (h / float(w))))
+        new_h = max(240, min(896, new_h))
+
+    # Snap to multiples of 8 for clean 8x8 spatial grid alignment
+    new_w = max(64, (new_w // 8) * 8)
+    new_h = max(64, (new_h // 8) * 8)
+    return cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
 
 def _frame_hist_signature(frame_bgr: np.ndarray) -> np.ndarray:

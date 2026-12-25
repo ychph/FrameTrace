@@ -11,6 +11,12 @@ import cv2
 import numpy as np
 
 from .device import ComputeBackend, cosine_similarity_matrix
+from .layout_topology import (
+    LayoutTopology,
+    compute_topology_similarity,
+    extract_anchor_zone_descriptor,
+    extract_sweep_topology,
+)
 
 
 @dataclass
@@ -24,6 +30,8 @@ class VisualMatchCandidate:
     layout_score: float  # spatial grid structure similarity (0..1)
     skeleton_score: float  # UI edge/skeleton overlap similarity (0..1)
     combined_visual_score: float
+    anchor_score: float = 0.0    # 5-zone corner-anchored similarity (aspect-resilient)
+    topology_score: float = 0.0  # sweep-line discrete UI layout topology similarity
 
 
 def extract_spatial_grid_descriptor(
@@ -92,6 +100,19 @@ def extract_descriptors_batch(frames: list) -> np.ndarray:
     workers = min(8, max(2, os.cpu_count() or 4))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         descs = list(pool.map(lambda f: extract_spatial_grid_descriptor(f.image_bgr), frames))
+    return np.stack(descs, axis=0)
+
+
+def extract_anchor_descriptors_batch(frames: list) -> np.ndarray:
+    """Extract 5-zone corner-anchor descriptors in parallel across CPU threads."""
+    if not frames:
+        return np.zeros((0, 0), dtype=np.float32)
+    if len(frames) <= 4:
+        return np.stack([extract_anchor_zone_descriptor(f.image_bgr) for f in frames], axis=0)
+
+    workers = min(8, max(2, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        descs = list(pool.map(lambda f: extract_anchor_zone_descriptor(f.image_bgr), frames))
     return np.stack(descs, axis=0)
 
 
@@ -166,6 +187,10 @@ def render_skeleton_overlay_bgr(
     h, w = frame_a_bgr.shape[:2]
     if frame_b_bgr.shape[:2] != (h, w):
         frame_b_bgr = cv2.resize(frame_b_bgr, (w, h), interpolation=cv2.INTER_AREA)
+    if skel_a.shape[:2] != (h, w):
+        skel_a = cv2.resize(skel_a, (w, h), interpolation=cv2.INTER_NEAREST)
+    if skel_b.shape[:2] != (h, w):
+        skel_b = cv2.resize(skel_b, (w, h), interpolation=cv2.INTER_NEAREST)
 
     gray_a = cv2.cvtColor(frame_a_bgr, cv2.COLOR_BGR2GRAY)
     gray_b = cv2.cvtColor(frame_b_bgr, cv2.COLOR_BGR2GRAY)
@@ -213,10 +238,25 @@ def match_visual_frames(
     desc_b = extract_descriptors_batch(frames_b)
     sim_mat = cosine_similarity_matrix(desc_a, desc_b, backend)
 
+    anchor_a = extract_anchor_descriptors_batch(frames_a)
+    anchor_b = extract_anchor_descriptors_batch(frames_b)
+    anchor_sim_mat = cosine_similarity_matrix(anchor_a, anchor_b, backend)
+
+    # Aspect-ratio awareness: when A and B have notably different aspect ratios (e.g. 4:3 vs 21:9),
+    # lean more strongly on the 5-zone corner-anchor + sweep-line topology cues.
+    ha, wa = frames_a[0].image_bgr.shape[:2]
+    hb, wb = frames_b[0].image_bgr.shape[:2]
+    ar_diff = abs((wa / max(1.0, float(ha))) - (wb / max(1.0, float(hb))))
+    aspect_mismatch = ar_diff > 0.18
+
+    recall_mat = np.maximum(sim_mat, anchor_sim_mat) if aspect_mismatch else (0.65 * sim_mat + 0.35 * anchor_sim_mat)
+
     skel_cache_a: dict[int, np.ndarray] = {}
     skel_cache_b: dict[int, np.ndarray] = {}
+    topo_cache_a: dict[int, LayoutTopology] = {}
+    topo_cache_b: dict[int, LayoutTopology] = {}
 
-    flat_indices = np.argsort(sim_mat.ravel())[::-1]
+    flat_indices = np.argsort(recall_mat.ravel())[::-1]
     nb = len(frames_b)
     candidates: list[VisualMatchCandidate] = []
     used_windows: list[tuple[float, float]] = []
@@ -226,7 +266,9 @@ def match_visual_frames(
         ia = int(flat_idx // nb)
         ib = int(flat_idx % nb)
         layout_s = float(sim_mat[ia, ib])
-        if not is_single_pair and layout_s < min_score * 0.75:
+        anchor_s = float(anchor_sim_mat[ia, ib])
+        recall_s = float(recall_mat[ia, ib])
+        if not is_single_pair and recall_s < min_score * 0.75:
             break
 
         ta = float(frames_a[ia].timestamp_sec)
@@ -239,9 +281,21 @@ def match_visual_frames(
             skel_cache_a[ia] = extract_ui_edge_skeleton(frames_a[ia].image_bgr, mask_a)
         if ib not in skel_cache_b:
             skel_cache_b[ib] = extract_ui_edge_skeleton(frames_b[ib].image_bgr, mask_b)
+        if ia not in topo_cache_a:
+            topo_cache_a[ia] = extract_sweep_topology(frames_a[ia].image_bgr)
+        if ib not in topo_cache_b:
+            topo_cache_b[ib] = extract_sweep_topology(frames_b[ib].image_bgr)
 
         skel_s = compute_skeleton_similarity(skel_cache_a[ia], skel_cache_b[ib])
-        combined = round(0.62 * layout_s + 0.38 * skel_s, 4)
+        topo_s = compute_topology_similarity(topo_cache_a[ia], topo_cache_b[ib])
+
+        if aspect_mismatch:
+            # Aspect-resilient blend: 5-zone corner anchors + sweep-line topology carry primary weight
+            combined = round(0.42 * anchor_s + 0.33 * topo_s + 0.25 * max(layout_s, skel_s), 4)
+        else:
+            # Same-aspect blend: grid + skeleton primary, boosted when anchor/topology agree
+            base = 0.48 * layout_s + 0.28 * skel_s + 0.14 * anchor_s + 0.10 * topo_s
+            combined = round(max(base, 0.55 * layout_s + 0.35 * skel_s), 4)
 
         if is_single_pair or combined >= min_score:
             candidates.append(
@@ -253,6 +307,8 @@ def match_visual_frames(
                     layout_score=round(layout_s, 4),
                     skeleton_score=round(skel_s, 4),
                     combined_visual_score=combined,
+                    anchor_score=round(anchor_s, 4),
+                    topology_score=round(topo_s, 4),
                 )
             )
             used_windows.append((ta, tb))

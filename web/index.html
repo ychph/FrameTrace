@@ -1114,6 +1114,8 @@
         <div class="clue-block">
           <div class="mono-row">空间网格分布重合：${Math.round(f.layout_score * 100)}%</div>
           <div class="mono-row">静态 UI 骨架重合：${Math.round(f.skeleton_score * 100)}%</div>
+          <div class="mono-row">扫描线拓扑重合（抗拉伸）：${Math.round((f.topology_score || 0) * 100)}%</div>
+          <div class="mono-row">五区锚点分布重合（抗比例差）：${Math.round((f.anchor_score || 0) * 100)}%</div>
         </div>
       `;
 

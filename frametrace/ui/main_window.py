@@ -535,7 +535,7 @@ class FrameTraceWindow(QMainWindow):
             f"<span style='color:#4E8DF5;'>A {html_lib.escape(f['time_label_a'])}</span> vs "
             f"<span style='color:#E5A93C;'>B {html_lib.escape(f['time_label_b'])}</span></div>",
             f"<div><b>{tr('detail_visual', self._lang)}</b>: "
-            f"{tr('detail_visual_vals', self._lang, layout=int(round(f['layout_score'] * 100)), skel=int(round(f['skeleton_score'] * 100)))}</div>",
+            f"{tr('detail_visual_vals', self._lang, layout=int(round(f['layout_score'] * 100)), skel=int(round(f['skeleton_score'] * 100)), topo=int(round(f.get('topology_score', 0) * 100)), anchor=int(round(f.get('anchor_score', 0) * 100)))}</div>",
         ]
         if f.get("numeric_clues"):
             blocks.append(f"<div style='margin-top:8px;'><b>{tr('detail_numeric', self._lang)}</b></div>")
